@@ -41,6 +41,55 @@ struct TextRevision: Decodable {
         guard !(result as String).clean.isEmpty else { throw Failure("整合稿为空，已保留原文。") }
         return result as String
     }
+
+    /// CLIs without schema enforcement (Claude, Gemini) often wrap the JSON in a preamble or a code fence,
+    /// or leave raw line breaks inside long Markdown strings. Accept those forms instead of discarding the answer.
+    static func parse(_ response: String) -> TextRevision? {
+        let text = response.clean
+        var candidates = [text]
+        if let fence = try? NSRegularExpression(pattern: "```[A-Za-z]*[ \\t]*\\n([\\s\\S]*?)\\n[ \\t]*```") {
+            let range = NSRange(text.startIndex..., in: text)
+            for match in fence.matches(in: text, range: range).reversed() {
+                if let body = Range(match.range(at: 1), in: text) { candidates.append(String(text[body]).clean) }
+            }
+        }
+        if let open = text.firstIndex(of: "{"), let close = text.lastIndex(of: "}"), open < close {
+            candidates.append(String(text[open...close]))
+        }
+        for candidate in candidates where candidate.hasPrefix("{") {
+            if let value = decode(TextRevision.self, candidate) ?? decode(TextRevision.self, escapingControls(candidate)) { return value }
+        }
+        return nil
+    }
+
+    static func unfenced(_ text: String) -> String {
+        let value = text.clean
+        guard value.hasPrefix("```"), value.hasSuffix("```"), value.count > 6, let newline = value.firstIndex(of: "\n") else { return value }
+        return String(value[value.index(after: newline)..<value.index(value.endIndex, offsetBy: -3)]).clean
+    }
+
+    /// Escapes raw control characters that appear inside JSON string literals.
+    static func escapingControls(_ json: String) -> String {
+        var out = "", inString = false, escaped = false
+        for scalar in json.unicodeScalars {
+            if inString {
+                if escaped { escaped = false; out.unicodeScalars.append(scalar); continue }
+                switch scalar {
+                case "\\": escaped = true; out.unicodeScalars.append(scalar)
+                case "\"": inString = false; out.unicodeScalars.append(scalar)
+                case "\n": out += "\\n"
+                case "\r": out += "\\r"
+                case "\t": out += "\\t"
+                default:
+                    if scalar.value < 0x20 { out += String(format: "\\u%04x", scalar.value) } else { out.unicodeScalars.append(scalar) }
+                }
+            } else {
+                if scalar == "\"" { inString = true }
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
 }
 
 enum ResearchTarget {
@@ -89,10 +138,16 @@ enum ResearchTarget {
     }
 
     func turnAnswer(_ response: String) throws -> String {
-        guard let answer = decode(TextRevision.self, response.clean)?.answer, !answer.clean.isEmpty else {
-            throw Failure("未收到本轮完整回答，原总结与追问记录已保留。")
+        if let revision = TextRevision.parse(response) {
+            guard let answer = revision.answer, !answer.clean.isEmpty else {
+                throw Failure("未收到本轮完整回答，原总结与追问记录已保留。")
+            }
+            return answer
         }
-        return answer
+        // A plain Markdown reply is still this turn's answer; only an unparseable JSON attempt is rejected.
+        let text = TextRevision.unfenced(response)
+        guard !text.isEmpty, !text.hasPrefix("{"), !text.contains("\"edits\"") else { throw Failure("未收到本轮完整回答，原总结与追问记录已保留。") }
+        return text
     }
 
     var requiresTextEdits: Bool { revisionText.map { !$0.body.clean.isEmpty } ?? false }
@@ -107,7 +162,7 @@ enum ResearchTarget {
         return task + """
         
         按原文提交局部修订。仅输出 JSON 对象，edits 数组的每项含 original 和 revised 两个字符串。original 必须逐字引用原 Markdown 中唯一出现的连续文字，revised 写入整合后的 Markdown。补充观点时在对应段落中融入新内容；需要去重或重排时可修改多处。各处均以本轮开始时的原文为准，不能重叠。未涉及的段落由工作台原样保留。编辑范围仅限正文，不含文件元数据。
-        """ + history + (text.prefix.isEmpty ? "" : "问题的回答标题及其之前的引文和备注由工作台保留，只修订标题之后的回答。")
+        """ + history + (text.prefix.isEmpty ? "" : "问题的回答标题及其之前的引文和备注由工作台保留，只修订标题之后的回答。") + "最终回复只包含这个 JSON 对象本身，不加前言、说明或代码块。"
     }
 
     func materializedAnswer(_ response: String) throws -> String {
@@ -116,7 +171,9 @@ enum ResearchTarget {
             guard !response.clean.isEmpty else { throw Failure("研究终端没有返回正文。") }
             return text.prefix + (isQuestion ? try turnAnswer(response) : response)
         }
-        guard let revision = decode(TextRevision.self, response.clean) else {
+        guard let revision = TextRevision.parse(response) else {
+            // The turn answer goes to the question history; the summary stays as it was.
+            if isQuestion, (try? turnAnswer(response)) != nil { return text.prefix + text.body }
             throw Failure("未收到可合并到原文的修订，已保留原文。")
         }
         return text.prefix + (try revision.applying(to: text.body))
@@ -159,11 +216,13 @@ enum ResearchTarget {
                   item.questionHistory == start.questionHistory else {
                 throw Failure("研究期间条目已被编辑、合并或删除。回答已单独保留。")
             }
+            let unchanged = item.body == answer
             item.body = answer
             if item.kind == .questions {
                 if let turn, !item.questionHistory.contains(where: { $0.id == turn.id }) { item.questionHistory.append(turn) }
             }
             try Files.write(item, in: project.url)
+            if item.kind == .questions, unchanged, turn != nil { return "回答已存入追问记录；本轮没有返回总结修订，原总结未改" }
             return item.kind == .questions ? "回答已保存到当前问题" : "已更新条目正文"
         case .report(let path, let original, let destination):
             guard try Files.contents(Files.child(project.url, path)) == original else { throw Failure("原报告已修改。修订稿已单独保留。") }

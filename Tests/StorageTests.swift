@@ -137,7 +137,12 @@ import Foundation
         let target = ResearchTarget.entry(selected)
         let edits = #"{"edits":[{"original":"保留这份回答。","revised":"保留这份回答，并说明依据。"}]}"#
         try must(try target.materializedAnswer(edits) == selected.body.replacingOccurrences(of:"保留这份回答。", with:"保留这份回答，并说明依据。"), "整合回答保留题注和原文位置")
-        try must((try? target.materializedAnswer("只有本轮的回答")) == nil, "单独的新回答不能直接覆盖已有正文")
+        try must((try? target.materializedAnswer("只有本轮的回答")) == selected.body, "单独的新回答不覆盖已有正文")
+        try must((try? target.turnAnswer("只有本轮的回答")) == "只有本轮的回答", "纯 Markdown 回答记入本轮问答")
+        let wrapped = "研究完成，结果如下：\n\n```json\n{\"answer\":\"## 结论\n\n剔除关联方后增速约 30%。\",\"edits\":[{\"original\":\"保留这份回答。\",\"revised\":\"保留这份回答，并说明依据。\"}]}\n```\n"
+        try must((try? target.turnAnswer(wrapped)) == "## 结论\n\n剔除关联方后增速约 30%。", "前言与代码围栏中的 JSON 可以识别，字符串内的原始换行可以解析")
+        try must((try? target.materializedAnswer(wrapped)) == selected.body.replacingOccurrences(of:"保留这份回答。", with:"保留这份回答，并说明依据。"), "带前言的修订仍可合并")
+        try must((try? target.turnAnswer(#"{"edits":[],"answer":""}"#)) == nil && (try? target.turnAnswer(#"{"edits": [ broken"#)) == nil, "空回答或残缺 JSON 仍判为未收到")
         let repeated = ResearchTarget.entry(Entry(kind:.concepts, title:"示例", body:"首段。\n\n次段。\n\n重复。重复。"))
         let overlapping = #"{"edits":[{"original":"首段。","revised":"首段修订。"},{"original":"首段","revised":"重叠"}]}"#
         let ambiguous = #"{"edits":[{"original":"重复。","revised":"一次"}]}"#
