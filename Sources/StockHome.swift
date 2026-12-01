@@ -13,7 +13,7 @@ struct StockSection<Content: View>: View {
     }
 }
 
-struct StockThesis: View {
+struct StockCompass: View {
     @ObservedObject var m: Workspace
     let company: ProjectAt
     @State private var identityEditor = false
@@ -22,24 +22,26 @@ struct StockThesis: View {
             ScrollViewReader { scroll in
                 ScrollView {
                     VStack(spacing: 0) {
-                        PageHeading(title: "投资判断", category: .judgment, metadata: company.stockLabel) {
+                        PageHeading(title: PageCategory.compass.label, category: .compass, metadata: company.stockLabel,
+                                    subtitle: company.info.intent.clean, subtitleFont: .callout) {
                             PageActions {
+                                CompanyTaskMenu(m: m)
                                 Button("同步到 LakeHouse") { m.launchCompany(.thesis) }
                                     .disabled(m.stockBook.history.isEmpty).help(CompanyTask.thesis.help)
                                 Button("编辑公司资料") { identityEditor = true }
                             }
                         }
-                        HStack(alignment: .top, spacing: 10) {
+                        if geometry.size.width >= 560 {
+                            HStack(alignment: .top, spacing: 10) {
+                                judgmentColumn
+                                supportingCards.frame(width: min(285, geometry.size.width * 0.31))
+                            }.padding(10)
+                        } else {
                             VStack(spacing: 10) {
-                                current
-                                StockHistory(m: m, company: company)
-                            }.frame(maxWidth: .infinity)
-                            VStack(spacing: 10) {
-                                LakehouseThesisCard(m: m)
-                                StockModels(m: m, company: company)
-                                StockTopics(m: m, company: company)
-                            }.frame(width: min(285, max(169, geometry.size.width * 0.31)))
-                        }.padding(10)
+                                judgmentColumn
+                                supportingCards
+                            }.padding(10)
+                        }
                     }
                 }.task(id: m.historyScrollTarget) {
                     if let id = m.historyScrollTarget { scroll.scrollTo(id, anchor: .top) }
@@ -47,6 +49,19 @@ struct StockThesis: View {
             }
         }
         .sheet(isPresented: $identityEditor) { StockIdentityEditor(m: m, company: company) }
+    }
+    private var judgmentColumn: some View {
+        VStack(spacing: 10) {
+            current
+            StockHistory(m: m, company: company)
+        }.frame(maxWidth: .infinity)
+    }
+    private var supportingCards: some View {
+        VStack(spacing: 10) {
+            ValuationCard(m: m)
+            LakehouseThesisCard(m: m)
+            StockModels(m: m, company: company)
+        }
     }
     private var current: some View {
         StockSection(title: "当前投资判断") {

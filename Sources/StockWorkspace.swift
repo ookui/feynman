@@ -74,7 +74,7 @@ extension Workspace {
         }
         try? fm.removeItem(at: file)
         stockHistoryYear[company.id] = nil
-        go(.judgments)
+        go(.overview)
     }
 
     /// Appends the current board and scenarios to the draft, for drafts started before they were filled in.

@@ -745,9 +745,9 @@ extension Workspace {
     func companyAccent(for place: Place) -> PageCategory? {
         guard isCompany else { return nil }
         switch place {
-        case .overview: return .stock
+        case .overview: return .compass
         case .company(let page): return page.category
-        case .judgments, .judgmentEditor: return .judgment
+        case .judgmentEditor: return .judgment
         case .group(let kind): return .kind(kind)
         case .webLinks: return .kind(.references)
         case .entry(let id): return snapshot.resolve(id).map { .kind($0.kind) }

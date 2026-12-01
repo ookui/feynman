@@ -71,20 +71,39 @@ struct StockModels: View {
     }
 }
 
-struct StockTopics: View {
+struct StockTopicsButton: View {
     @ObservedObject var m: Workspace
     let company: ProjectAt
+    @State private var showingLinks = false
     @State private var managing = false
-    var body: some View {
-        StockSection(title: "关联行业专题") {
-            let links = company.info.stock?.links ?? []
-            if links.isEmpty { Text("尚未关联专题").foregroundStyle(.secondary) }
-            ForEach(m.projects.filter { topic in links.contains { $0.projectID == topic.id } }) { topic in
-                LinkedTopicRows(m: m, topic: topic, links: links.filter { $0.projectID == topic.id })
 
+    var body: some View {
+        Button { showingLinks.toggle() } label: {
+            Label("关联行业专题", systemImage: "point.3.connected.trianglepath.dotted")
+                .labelStyle(.titleAndIcon).font(.system(size: 12, weight: .medium))
+        }
+            .buttonStyle(SidebarLinkStyle(selected: showingLinks, color: PageCategory.stock.color, fullWidth: false))
+            .fixedSize()
+            .help("关联行业专题").accessibilityLabel("关联行业专题")
+            .popover(isPresented: $showingLinks, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("关联行业专题").font(.headline)
+                    let links = company.info.stock?.links ?? []
+                    if links.isEmpty { Text("尚未关联专题").foregroundStyle(.secondary) }
+                    else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(m.projects.filter { topic in links.contains { $0.projectID == topic.id } }) { topic in
+                                    LinkedTopicRows(m: m, topic: topic, links: links.filter { $0.projectID == topic.id })
+                                }
+                            }
+                        }.frame(maxHeight: 300).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Divider()
+                    Button("管理关联") { showingLinks = false; managing = true }.buttonStyle(.link)
+                }.padding(14).frame(width: 250)
             }
-            Button("管理关联") { managing = true }
-        }.sheet(isPresented: $managing) { StockLinkManager(m: m, companyID: company.id) }
+            .sheet(isPresented: $managing) { StockLinkManager(m: m, companyID: company.id) }
     }
 }
 

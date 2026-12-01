@@ -34,7 +34,7 @@ import AppKit
         var named = company
         named.info.title = "Tempus (TEM)"; named.info.stock?.ticker = "TEM US"
         try check(named.stockDisplayName == "Tempus" && named.stockLabel == "Tempus (TEM US)", "显示名与股票代码各出现一次")
-        try check(Place("home") == .overview && Place("judgment-history") == .judgments && Place("stock:thesis") == .overview, "首页、判断与旧版入口")
+        try check(Place("home") == .overview && Place("judgment-history") == .overview && Place("stock:thesis") == .overview, "首页、判断与旧版入口")
         try check(m.companyAccent(for: .overview) != nil, "公司页面使用个股配色")
         for page in CompanyPage.allCases {
             m.go(.company(page))
@@ -144,7 +144,7 @@ import AppKit
         resumed.follow(evidence, from: ".history.md")
         try check(resumed.project?.id == oncology.id && resumed.place == .entry(policy.id), "判断内引用进入政策原文")
         resumed.navigate(.back)
-        try check(resumed.project?.id == company.id && resumed.place == .judgments && resumed.historyScrollTarget == first.id && resumed.stockHistorySelection[company.id]?.contains(first.id) == true, "后退恢复公司主页及历史展开状态")
+        try check(resumed.project?.id == company.id && resumed.place == .overview && resumed.historyScrollTarget == first.id && resumed.stockHistorySelection[company.id]?.contains(first.id) == true, "后退恢复公司主页及历史展开状态")
         try resumed.modifyBook { $0.history[1].corrections.append(JudgmentCorrection(text: "原文笔误")) }
         try Files.updateStock(root, id: company.id, identity: ("Tempus", "TEM.US"))
         let moved = company.url.deletingLastPathComponent().appendingPathComponent("Renamed Tempus")

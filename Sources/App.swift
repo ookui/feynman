@@ -114,7 +114,8 @@ struct MainView: View {
             let relations = max(220, min(preferred, maxRelations))
             HStack(spacing: 0) {
             if sidebar {
-                Sidebar(searchFocused: $searchFocused, m: model, focusRequest: searchFocusRequest).frame(width: outline).background(rail)
+                Sidebar(searchFocused: $searchFocused, m: model, focusRequest: searchFocusRequest)
+                    .padding(.top, geometry.safeAreaInsets.top).frame(width: outline).background(rail)
                 PaneDivider(label: "大纲宽度", width: outline, direction: 1) {
                     outlineWidth = max(155, min($0, maxOutline))
                 }
@@ -123,22 +124,32 @@ struct MainView: View {
                 HStack(spacing: 3) {
                     Button { sidebar.toggle() } label: { Image(systemName:"sidebar.left") }.help("切换大纲")
                     if !sidebar && model.project != nil {
-                        Button { model.home(); sidebar = true } label: { Image(systemName: "house") }.help("Atlas")
+                        Button { model.home(); sidebar = true } label: { Image(systemName: "house").foregroundStyle(PageCategory.atlas.color) }.help("Atlas")
                     }
                     if model.project != nil || model.canGoBack || model.canGoForward {
                         Button { if model.canGoBack { model.navigate(.back) } else { model.home() } } label: { Image(systemName:"chevron.left") }.help(model.canGoBack ? "返回上一页" : "返回项目列表")
                         Button { model.navigate(.forward) } label: { Image(systemName:"chevron.right") }.help("前进").disabled(!model.canGoForward)
                     }
-                    Text(model.project?.info.title ?? "Atlas").lineLimit(1)
+                    HStack(spacing: 7) {
+                        if let company = model.project, company.info.stock != nil {
+                            StockWindowTitle(company: company)
+                        } else {
+                            Text(model.project?.info.title ?? PageCategory.atlas.label)
+                                .foregroundStyle(model.project == nil ? PageCategory.atlas.color : leaf)
+                        }
+                    }.lineLimit(1)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                         .overlay(WindowTitleSurface())
                     if let p = model.project {
+                        if p.info.stock != nil { StockTopicsButton(m: model, company: p).id(p.id) }
                         Button { model.copyEvidence(model.displayedEntry?.title ?? model.currentNotePath.map(documentLabel) ?? p.info.title, target: model.place.key) } label: { Image(systemName:"link") }.help("复制此页的 Markdown 研究链接")
                         Button { NSWorkspace.shared.activateFileViewerSelecting([p.url]) } label: { Image(systemName:"folder") }.help("在 Finder 中显示项目")
                         Button { if model.displayedEntry != nil { model.showEntryRelations.toggle() } else { model.inspect.toggle() } } label: { Image(systemName:"sidebar.right") }.help(model.isCompany && model.displayedEntry?.kind == .questions ? "显示判断栏与关系图" : "显示关联与出处")
                     }
                     Button { model.dialog = .settings } label: { Label("AI 设置", systemImage:"gearshape").labelStyle(.titleAndIcon) }.buttonStyle(.borderless).fixedSize().help("设置 AI 研究服务与 CLI 路径")
-                }.buttonStyle(ToolbarIconStyle()).foregroundStyle(leaf).padding(.horizontal,14).frame(height:48)
+                }.buttonStyle(ToolbarIconStyle()).foregroundStyle(leaf)
+                    .padding(.leading, !sidebar && geometry.safeAreaInsets.top > 0 ? 82 : 14)
+                    .padding(.trailing, 14).frame(height: 40)
 
                 Divider()
                 VSplitView {
@@ -176,7 +187,7 @@ struct MainView: View {
                     HStack { Text(model.notice.isEmpty ? model.snapshot.issues.joined(separator:" · ") : model.notice).font(.caption); Spacer(); Button("关闭") { model.notice = ""; model.snapshot.issues = [] }.buttonStyle(.plain) }.padding(8).background(rail)
                 }
             }.background(paper)
-            }
+            }.ignoresSafeArea(.container, edges: .top)
         }.foregroundStyle(ink).onReceive(NotificationCenter.default.publisher(for: .focusProjectSearch)) { _ in sidebar = true; searchFocusRequest += 1 }.onReceive(timer) { _ in model.poll() }
         .onAppear {
             guard historyKeyMonitor == nil else { return }
@@ -295,12 +306,61 @@ private struct PaneDivider: View {
     }
 }
 
+private struct StockWindowTitle: View {
+    let company: ProjectAt
+    private var name: some View {
+        Text(verbatim: company.stockDisplayName)
+            .font(.system(size: 17, weight: .bold, design: .serif))
+            .foregroundStyle(Color(red: 0.09, green: 0.26, blue: 0.23))
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                name
+                if let ticker = company.info.stock?.ticker.clean, !ticker.isEmpty {
+                    Text(verbatim: ticker).font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(leaf)
+                }
+            }.fixedSize()
+            name
+        }
+        .lineLimit(1).padding(.horizontal, 9).padding(.vertical, 3)
+        .background(PageCategory.stock.color.opacity(0.075), in: RoundedRectangle(cornerRadius: 5))
+    }
+}
+
 private struct ToolbarIconStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .frame(width: 26, height: 26)
             .contentShape(Rectangle())
             .modifier(ButtonHighlight(selected: false, color: leaf, pressed: configuration.isPressed))
+    }
+}
+
+private struct OutlineLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) {
+            configuration.icon.frame(width: 18)
+            configuration.title
+        }
+    }
+}
+
+struct SidebarDisclosure: View {
+    let expanded: Bool
+    let title: String
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                .font(.caption2).frame(width: 16, height: 18)
+        }
+        .buttonStyle(SidebarLinkStyle(fullWidth: false, horizontalInset: 3))
+        .accessibilityLabel((expanded ? "收起" : "展开") + title)
+        .help((expanded ? "收起" : "展开") + title)
     }
 }
 
@@ -344,12 +404,12 @@ struct Sidebar: View {
     var focusRequest = 0
     func row(_ label:String,_ category:PageCategory?,_ place:Place, hover: PageCategory? = nil) -> some View {
         Button { m.go(place) } label: {
-            HStack {
+            HStack(spacing: 6) {
                 if let category { CategoryTag(category: category, compact: true) }
                 Text(label).lineLimit(1)
                 Spacer()
             }
-        }.buttonStyle(SidebarLinkStyle(selected: m.place == place, color: (hover ?? category)?.color ?? leaf, horizontalInset: 8, verticalInset: 6))
+        }.buttonStyle(SidebarLinkStyle(selected: m.place == place, color: (hover ?? category)?.color ?? leaf, verticalInset: 6))
     }
     func toggle(_ name: String) {
         if m.expanded.contains(name) { m.expanded.remove(name) } else { m.expanded.insert(name) }
@@ -360,9 +420,9 @@ struct Sidebar: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button { m.home() } label: {
                 Label { Text(verbatim: "Atlas").font(.system(size: 16, weight: .bold)).foregroundStyle(ink) } icon: {
-                    Image(systemName: "house").foregroundStyle(PageCategory.project.color)
+                    Image(systemName: "house").foregroundStyle(PageCategory.atlas.color)
                 }
-            }.buttonStyle(SidebarLinkStyle(selected: m.project == nil, color: PageCategory.project.color, horizontalInset: 8, verticalInset: 8)).padding(.horizontal,10)
+            }.buttonStyle(SidebarLinkStyle(selected: m.project == nil, color: PageCategory.atlas.color, horizontalInset: 8, verticalInset: 8)).padding(.horizontal,10)
             Divider().padding(.vertical,8)
             if m.project != nil {
                 HStack(spacing: 4) {
@@ -401,20 +461,17 @@ struct Sidebar: View {
                                 ForEach(retained) { item in searchRow(item, snippet: nil, pinned: true) }
                                 Divider().padding(.vertical, 6)
                             }
-                            if let company = m.project, company.info.stock != nil {
+                            if m.isCompany {
                                 Button { m.go(.overview) } label: {
                                     Label {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(verbatim: company.stockDisplayName).font(.system(size: 13, weight: .semibold)).foregroundStyle(ink)
-                                            if let ticker = company.info.stock?.ticker, !ticker.isEmpty {
-                                                Text(verbatim: ticker).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
-                                            }
-                                        }
+                                        Text(verbatim: PageCategory.compass.label)
+                                            .font(.system(size: 13, weight: .semibold)).foregroundStyle(ink)
                                     } icon: { Image(systemName: "house").foregroundStyle(PageCategory.stock.color) }
+                                    .labelStyle(OutlineLabelStyle())
                                 }.buttonStyle(SidebarLinkStyle(selected: m.place == .overview, color: PageCategory.stock.color, verticalInset: 6))
                                     .help("打开公司首页").accessibilityIdentifier("stock.home")
                                     .padding(.bottom, 4)
-                                CompanyOutline(m: m)
+                                CompanyOutline(m: m).labelStyle(OutlineLabelStyle())
                             } else { outline }
                         } else {
                             HStack {
@@ -431,11 +488,11 @@ struct Sidebar: View {
                             ForEach(m.searchHits) { hit in
                                 VStack(alignment:.leading, spacing:2) {
                                     HStack(spacing:2) {
-                                        Button { if !collapsedResults.insert(hit.id).inserted { collapsedResults.remove(hit.id) } } label: {
-                                            Image(systemName: collapsedResults.contains(hit.id) ? "chevron.right" : "chevron.down").font(.caption2)
-                                        }.buttonStyle(.plain)
                                         searchRow(hit.item, snippet: hit.aliasRanges.isEmpty ? nil : hit.snippet, pinned:pinned.contains(hit.id), hit:hit)
                                         Text(String(hit.occurrences.count + (hit.titleMatch ? 1 : 0))).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                        SidebarDisclosure(expanded: !collapsedResults.contains(hit.id), title: hit.item.title) {
+                                            if !collapsedResults.insert(hit.id).inserted { collapsedResults.remove(hit.id) }
+                                        }
                                     }
                                     if !collapsedResults.contains(hit.id) {
                                         ForEach(Array(hit.occurrences.prefix(rowLimits[hit.id] ?? 5).enumerated()),id:\.offset) { _, o in
@@ -467,31 +524,30 @@ struct Sidebar: View {
     @ViewBuilder private var outline: some View {
         row("Project Overview",.project,.overview)
         HStack(spacing: 2) {
-            Button { toggle("reports") } label: {
-                Image(systemName: m.expanded.contains("reports") ? "chevron.down" : "chevron.right").frame(width: 12)
-            }.buttonStyle(SidebarLinkStyle(fullWidth: false, horizontalInset: 2))
             Button { if let report = m.snapshot.reports.last { m.go(.doc(report)) } else { m.go(.preliminary) } } label: {
                 HStack {
                     Label { Text("Preliminary") } icon: { CategoryTag(category: .report, compact: true) }
+                        .labelStyle(OutlineLabelStyle())
                     Spacer()
                     Text("\(m.snapshot.reports.count)").foregroundStyle(.secondary)
                 }
             }.buttonStyle(SidebarLinkStyle())
+            SidebarDisclosure(expanded: m.expanded.contains("reports"), title: "Preliminary") { toggle("reports") }
         }
         if m.expanded.contains("reports") { ForEach(m.snapshot.reports,id:\.self) { r in row(documentLabel(r),nil,.doc(r), hover: .report).padding(.leading,40) } }
         ForEach(Kind.allCases) { k in
             let entries = m.snapshot.entries.filter { $0.kind == k }
             HStack(spacing:3) {
-                Button { toggle(k.rawValue) } label:{ Image(systemName:m.expanded.contains(k.rawValue) ? "chevron.down":"chevron.right").frame(width:13) }.buttonStyle(SidebarLinkStyle(fullWidth: false, horizontalInset: 2))
                 Button { m.go(.group(k)); m.expanded.insert(k.rawValue) } label: {
-                    HStack(spacing: 3) { CategoryTag(category: .kind(k), compact: true); Text(k.englishLabel).lineLimit(1).minimumScaleFactor(0.85); Spacer(minLength: 1); Text("\(entries.count + (k == .references ? m.snapshot.unlistedMaterials.count : 0))").font(.caption).foregroundStyle(.secondary) }
-                }.buttonStyle(SidebarLinkStyle(selected: m.place == .group(k), color: PageCategory.kind(k).color, horizontalInset: 2))
+                    HStack(spacing: 6) { CategoryTag(category: .kind(k), compact: true); Text(k.englishLabel).lineLimit(1).minimumScaleFactor(0.85); Spacer(minLength: 1); Text("\(entries.count + (k == .references ? m.snapshot.unlistedMaterials.count : 0))").font(.caption).foregroundStyle(.secondary) }
+                }.buttonStyle(SidebarLinkStyle(selected: m.place == .group(k), color: PageCategory.kind(k).color))
                 if k == .references {
                     Menu { AddReferenceActions(m: m) } label: { Image(systemName: "plus").font(.caption) }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("添加参考资料")
                 } else {
                     Button { m.dialog = .editor(Editor(entry:Entry(kind:k,title:""))) } label:{ Image(systemName:"plus").font(.caption) }.buttonStyle(SidebarLinkStyle(fullWidth: false, horizontalInset: 3)).help("添加 " + k.englishLabel)
                 }
+                SidebarDisclosure(expanded: m.expanded.contains(k.rawValue), title: k.englishLabel) { toggle(k.rawValue) }
             }
             .modifier(ReferenceFileDrop(m: m, enabled: k == .references))
             if m.expanded.contains(k.rawValue) {
@@ -563,7 +619,7 @@ struct LibraryView: View {
     @ObservedObject var m: Workspace
     var body: some View {
         VStack(spacing: 0) {
-            PageHeading(title: "Atlas", category: .project, showsTag: false) {
+            PageHeading(title: PageCategory.atlas.label, category: .atlas, showsTag: false) {
                 HStack(spacing: 14) {
                     Label { Text("Projects · " + String(m.projects.count)).foregroundStyle(ink) } icon: {
                         Image(systemName: "square.fill").foregroundStyle(PageCategory.project.color)

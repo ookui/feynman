@@ -12,11 +12,11 @@ enum UI {
 struct CompanyOutline: View {
     @ObservedObject var m: Workspace
 
-    private func row(_ title: String, _ symbol: String, _ category: PageCategory, _ place: Place,
+    private func row(_ symbol: String, _ category: PageCategory, _ place: Place,
                      count: Int? = nil, alert: Bool = false) -> some View {
         Button { m.go(place) } label: {
             HStack(spacing: 6) {
-                Label { Text(verbatim: title).foregroundStyle(ink) } icon: { Image(systemName: symbol).foregroundStyle(category.color) }
+                Label { Text(verbatim: category.label).foregroundStyle(ink) } icon: { Image(systemName: symbol).foregroundStyle(category.color) }
                 Spacer(minLength: 0)
                 if alert { Circle().fill(Color.orange).frame(width: 7, height: 7) }
                 if let count { Text(String(count)).font(UI.label).foregroundStyle(.secondary) }
@@ -41,9 +41,9 @@ struct CompanyOutline: View {
     }
 
     private func disclosure(_ open: Bool, key: String, name: String) -> some View {
-        Button { if open { m.expanded.remove(key) } else { m.expanded.insert(key) } } label: {
-            Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption2).frame(width: 12)
-        }.buttonStyle(SidebarLinkStyle(fullWidth: false, horizontalInset: 2)).help((open ? "收起" : "展开") + name)
+        SidebarDisclosure(expanded: open, title: name) {
+            if open { m.expanded.remove(key) } else { m.expanded.insert(key) }
+        }
     }
 
     private let flagKey = "checklist"
@@ -52,10 +52,9 @@ struct CompanyOutline: View {
         let cruxes = m.cruxes, candidates = m.candidateCruxes
         let open = m.expanded.contains(treeKey)
         HStack(spacing: 2) {
-            disclosure(open, key: treeKey, name: "关键问题")
             Button { m.go(.company(.cruxes)); m.expanded.insert(treeKey) } label: {
                 HStack(spacing: 6) {
-                    Label { Text(verbatim: CompanyPage.cruxes.title).foregroundStyle(ink) } icon: {
+                    Label { Text(verbatim: CompanyPage.cruxes.category.label).foregroundStyle(ink) } icon: {
                         Image(systemName: CompanyPage.cruxes.symbol).foregroundStyle(CompanyPage.cruxes.category.color)
                     }
                     Spacer(minLength: 0)
@@ -64,6 +63,7 @@ struct CompanyOutline: View {
                 }
             }.buttonStyle(SidebarLinkStyle(selected: m.place == .company(.cruxes), color: CompanyPage.cruxes.category.color, verticalInset: 7))
                 .accessibilityIdentifier("company.cruxes")
+            disclosure(open, key: treeKey, name: "关键问题")
         }
         if open {
             ForEach(cruxes) { crux in
@@ -75,16 +75,15 @@ struct CompanyOutline: View {
                 Text("尚无关键问题").font(UI.label).foregroundStyle(.secondary).padding(.leading, 26).padding(.vertical, 3)
             }
         }
-        row(CompanyPage.snapshot.title, CompanyPage.snapshot.symbol, CompanyPage.snapshot.category, .company(.snapshot))
+        row(CompanyPage.snapshot.symbol, CompanyPage.snapshot.category, .company(.snapshot))
         checklistTree
-        row(CompanyPage.scenarios.title, CompanyPage.scenarios.symbol, CompanyPage.scenarios.category, .company(.scenarios), count: m.company.scenarios.scenarios.count)
-        row(CompanyPage.timeline.title, CompanyPage.timeline.symbol, CompanyPage.timeline.category, .company(.timeline), count: m.timeline.count)
-        row(CompanyPage.reports.title, CompanyPage.reports.symbol, CompanyPage.reports.category, .company(.reports), count: m.snapshot.reports.count)
-        row("投资判断", "text.book.closed", .judgment, .judgments, count: m.stockBook.history.count)
-        row("References", "folder", .kind(.references), .group(.references),
+        row(CompanyPage.scenarios.symbol, CompanyPage.scenarios.category, .company(.scenarios), count: m.company.scenarios.scenarios.count)
+        row(CompanyPage.timeline.symbol, CompanyPage.timeline.category, .company(.timeline), count: m.timeline.count)
+        row(CompanyPage.reports.symbol, CompanyPage.reports.category, .company(.reports), count: m.snapshot.reports.count)
+        row("folder", .kind(.references), .group(.references),
             count: m.snapshot.entries.filter { $0.kind == .references }.count + m.snapshot.unlistedMaterials.count)
             .modifier(ReferenceFileDrop(m: m))
-        if m.snapshot.documents.contains("log.md") { row("过程日志", "list.bullet.rectangle", .log, .doc("log.md")) }
+        if m.snapshot.documents.contains("log.md") { row("list.bullet.rectangle", .log, .doc("log.md")) }
     }
 }
 
@@ -94,12 +93,11 @@ extension CompanyOutline {
         let questions = m.flagQuestions
         let flags = m.checklistItems.filter { m.checkStatus($0) == .flag }.count
         let current = questions.contains { m.place == .entry($0.id) }
-        let open = m.expanded.contains(flagKey) || current
+        let open = m.expanded.contains(flagKey)
         HStack(spacing: 2) {
-            disclosure(open, key: flagKey, name: "排雷问题")
             Button { m.go(.company(.checklist)); m.expanded.insert(flagKey) } label: {
                 HStack(spacing: 6) {
-                    Label { Text(verbatim: CompanyPage.checklist.title).foregroundStyle(ink) } icon: {
+                    Label { Text(verbatim: CompanyPage.checklist.category.label).foregroundStyle(ink) } icon: {
                         Image(systemName: CompanyPage.checklist.symbol).foregroundStyle(CompanyPage.checklist.category.color)
                     }
                     Spacer(minLength: 0)
@@ -107,6 +105,9 @@ extension CompanyOutline {
                     Text(String(flags)).font(UI.label).foregroundStyle(.secondary)
                 }
             }.buttonStyle(SidebarLinkStyle(selected: m.place == .company(.checklist), color: CompanyPage.checklist.category.color, verticalInset: 7))
+            disclosure(open, key: flagKey, name: "排雷问题")
+        }.onChange(of: current, initial: true) { _, selected in
+            if selected { m.expanded.insert(flagKey) }
         }
         if open {
             ForEach(questions) { question in
@@ -209,55 +210,6 @@ private struct SourceLinks: View {
 
 // MARK: - Board
 
-struct CompanyHome: View {
-    @ObservedObject var m: Workspace
-    let company: ProjectAt
-    @State private var identityEditor = false
-
-    var body: some View {
-        GeometryReader { geometry in
-            let wide = geometry.size.width > 700
-            VStack(spacing: 0) {
-                PageHeading(title: "关键问题看板", category: .stock, metadata: company.stockLabel,
-                            subtitle: company.info.intent.clean.isEmpty ? "" : "为什么现在看：" + company.info.intent.clean) {
-                    PageActions {
-                        if !m.snapshot.completed {
-                            Button { m.launchCompany(.setup) } label: { Label("开题研究", systemImage: "sparkles") }
-                                .buttonStyle(ResearchActionStyle()).help(CompanyTask.setup.help)
-                        }
-                        CompanyTaskMenu(m: m)
-                        Button("添加关键问题") { m.newCrux() }
-                        Button("编辑公司资料") { identityEditor = true }
-                    }
-                }
-                Divider()
-                HStack(alignment: .top, spacing: 0) {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            CruxBoard(m: m)
-                            if !wide { sideCards }
-                        }.padding(14)
-                    }.frame(maxWidth: .infinity)
-                    if wide {
-                        ScrollView { sideCards.padding(.vertical, 14).padding(.trailing, 14) }
-                            .frame(width: min(310, max(240, geometry.size.width * 0.3)))
-                    }
-                }
-            }
-        }.sheet(isPresented: $identityEditor) { StockIdentityEditor(m: m, company: company) }
-    }
-
-    private var sideCards: some View {
-        VStack(spacing: 10) {
-            SnapshotCard(m: m)
-            ValuationCard(m: m)
-            FlagsCard(m: m)
-            JudgmentCard(m: m)
-            StockTopics(m: m, company: company)
-        }
-    }
-}
-
 struct CruxBoard: View {
     @ObservedObject var m: Workspace
     var body: some View {
@@ -348,29 +300,6 @@ struct CruxCard: View {
     }
 }
 
-struct SnapshotCard: View {
-    @ObservedObject var m: Workspace
-    var body: some View {
-        StockSection(title: "快照") {
-            if let s = m.company.snapshot {
-                Text(s.stamp).font(UI.label).foregroundStyle(.secondary)
-                if let line = s.priceLine { Text(line).font(UI.section) }
-                if let line = s.marketCapLine { Text(line).font(UI.text) }
-                let valuation = Array((s.valuation ?? []).prefix(3))
-                ForEach(valuation.indices, id: \.self) { i in Text(valuation[i].line).font(UI.text) }
-                let implied = Array((s.implied ?? []).prefix(2))
-                ForEach(implied.indices, id: \.self) { i in Text(implied[i].name.text + "　" + implied[i].value.text).font(UI.text.weight(.medium)) }
-                Button("查看快照") { m.go(.company(.snapshot)) }.buttonStyle(.link)
-            } else if let issue = m.company.snapshotIssue {
-                Text(issue).font(UI.label).foregroundStyle(.red)
-            } else {
-                Text("尚无快照").foregroundStyle(.secondary)
-                Button("刷新快照") { m.launchCompany(.snapshot) }
-            }
-        }
-    }
-}
-
 struct ValuationCard: View {
     @ObservedObject var m: Workspace
     var body: some View {
@@ -384,59 +313,6 @@ struct ValuationCard: View {
                 Text(book.scenarios.isEmpty ? "尚未建立情景" : "情景数据不完整").foregroundStyle(.secondary)
             }
             Button(book.scenarios.isEmpty ? "建立情景" : "编辑情景") { m.go(.company(.scenarios)) }.buttonStyle(.link)
-        }
-    }
-}
-
-struct FlagsCard: View {
-    @ObservedObject var m: Workspace
-    var body: some View {
-        let items = m.checklistItems
-        let flags = items.filter { m.checkStatus($0) == .flag }
-        let watch = items.filter { m.checkStatus($0) == .watch }.count
-        let unchecked = items.filter { m.checkStatus($0) == .unchecked }.count
-        StockSection(title: "排雷异常") {
-            if let issue = m.company.checklistIssue { Text(issue).font(UI.label).foregroundStyle(.red) }
-            else if items.isEmpty { Text("尚未运行排雷清单").font(UI.text).foregroundStyle(.secondary) }
-            else if flags.isEmpty { Text("共 " + String(items.count) + " 项，无异常").font(UI.text).foregroundStyle(.secondary) }
-            ForEach(flags) { item in
-                Button {
-                    if let question = m.flagQuestions(for: item).first { m.go(.entry(question.id)) } else { m.go(.company(.checklist)) }
-                } label: {
-                    Label { Text(item.title.text).font(UI.text).lineLimit(2).foregroundStyle(ink) } icon: {
-                        Image(systemName: CheckStatus.flag.symbol).foregroundStyle(CheckStatus.flag.color)
-                    }
-                }.buttonStyle(SidebarLinkStyle(color: CheckStatus.flag.color))
-            }
-            if watch + unchecked > 0 {
-                Text([watch > 0 ? String(watch) + " 项关注" : "", unchecked > 0 ? String(unchecked) + " 项未核查" : ""].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(UI.label).foregroundStyle(.secondary)
-            }
-            if items.isEmpty { Button("运行排雷清单") { m.launchCompany(.checklist) } }
-            else { Button("查看清单") { m.go(.company(.checklist)) }.buttonStyle(.link).font(UI.text) }
-        }
-    }
-}
-
-struct JudgmentCard: View {
-    @ObservedObject var m: Workspace
-    var body: some View {
-        StockSection(title: "投资判断") {
-            if let latest = m.stockBook.history.first {
-                HStack {
-                    Text(latest.date.formatted(date: .abbreviated, time: .omitted)).font(UI.label).foregroundStyle(.secondary)
-                    if let d = latest.direction.flatMap(JudgmentDirection.init(rawValue:)), d != .none { Tag(text: d.label, color: PageCategory.judgment.color) }
-                }
-                Text(latest.conclusion).font(UI.section).textSelection(.enabled)
-            } else {
-                Text(m.stockBook.draft == nil ? "尚未发布判断" : "有一份待发布的草稿").foregroundStyle(.secondary)
-            }
-            HStack {
-                Button(m.stockBook.draft != nil ? "继续编辑草稿" : m.stockBook.history.isEmpty ? "写下首次判断" : "更新判断") {
-                    m.attempt { try m.startJudgment() }
-                }
-                Button("历史") { m.go(.judgments) }.buttonStyle(.link)
-            }
         }
     }
 }

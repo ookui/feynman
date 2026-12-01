@@ -4,16 +4,16 @@ import UniformTypeIdentifiers
 
 enum Place: Hashable {
     case company(CompanyPage)
-    case judgments, judgmentEditor, overview, preliminary, webLinks, group(Kind), entry(String), doc(String)
+    case judgmentEditor, overview, preliminary, webLinks, group(Kind), entry(String), doc(String)
     var key: String {
-        switch self { case .company(let page): return "company:" + page.rawValue; case .judgments: return "judgment-history"; case .judgmentEditor: return "judgment-editor"; case .overview: return "home"; case .preliminary: return "preliminary"; case .webLinks: return "web-links"; case .group(let k): return "group:" + k.rawValue
+        switch self { case .company(let page): return "company:" + page.rawValue; case .judgmentEditor: return "judgment-editor"; case .overview: return "home"; case .preliminary: return "preliminary"; case .webLinks: return "web-links"; case .group(let k): return "group:" + k.rawValue
         case .entry(let id): return "entry:" + id; case .doc(let path): return "doc:" + path }
     }
     init(_ key: String?) {
         guard let key else { self = .overview; return }
         let value = String(key.drop { $0 != ":" }.dropFirst())
         if key.hasPrefix("company:"), let page = CompanyPage(rawValue: value) { self = .company(page) }
-        else if key == "judgment-history" { self = .judgments }
+        else if key == "judgment-history" { self = .overview }
         else if key == "judgment-editor" { self = .judgmentEditor }
         else if key == "preliminary" { self = .preliminary }
         else if key == "web-links" { self = .webLinks }
@@ -241,7 +241,7 @@ enum Dialog: Identifiable {
     @Published private var nextVisits: [Visit] = []
     var canGoBack: Bool { !previousVisits.isEmpty }
     var canGoForward: Bool { !nextVisits.isEmpty }
-    private var currentVisit: Visit { Visit(projectID: project?.id, historyRecord: place == .judgments ? project.flatMap { lastHistoryRecord[$0.id] } : nil, place: place, anchor: focus, passage: passage, fragment: headingFragment) }
+    private var currentVisit: Visit { Visit(projectID: project?.id, historyRecord: place == .overview && isCompany ? project.flatMap { lastHistoryRecord[$0.id] } : nil, place: place, anchor: focus, passage: passage, fragment: headingFragment) }
     var generation = 0
     var refreshing = false
     var lastSignature: String?
@@ -305,7 +305,7 @@ enum Dialog: Identifiable {
         switch p {
         case .preliminary: return project?.info.stock == nil
         case .group(let kind): return snapshot.kinds.contains(kind)
-        case .company, .judgments: return project?.info.stock != nil
+        case .company: return project?.info.stock != nil
         case .judgmentEditor: return project?.info.stock != nil && stockBook.draft != nil
         case .entry(let id): return snapshot.resolve(id) != nil
         case .doc(let path):

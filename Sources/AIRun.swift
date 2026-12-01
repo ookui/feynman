@@ -175,7 +175,7 @@ enum RunScope: Equatable {
         case .company(.checklist): return .company(.checklist)
         case .company(.cruxes): return .company(.cruxes)
         case .company(.timeline): return .company(.timeline)
-        case .company(.thesis): return .judgments
+        case .company(.thesis): return .overview
         case .research(.preflight): return .preliminary
         case .research:
             switch target {

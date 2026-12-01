@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum PageCategory {
-    case stock, project, report, kind(Kind), webLinks, log, memo, images, documents
+    case atlas, stock, compass, project, report, kind(Kind), webLinks, log, memo, images, documents
     case company(CompanyPage), judgment
 
     var graphFilterKey: String {
@@ -30,6 +30,8 @@ enum PageCategory {
         case .images: return "Images"
         case .documents: return "Documents"
         case .stock: return "Stocks"
+        case .compass: return "Compass"
+        case .atlas: return "Atlas"
         case .project: return "Project"
         case .report: return "Reports"
         case .kind(let kind): return kind.englishLabel
@@ -43,7 +45,8 @@ enum PageCategory {
 
     private var rgb: UInt32 {
         switch self {
-        case .stock: return 0x197A67
+        case .stock, .compass: return 0x197A67
+        case .atlas: return 0x495AA6
         case .project: return 0xD72E78
         case .report: return 0x718615
         case .kind(.questions): return 0xC76509
@@ -125,6 +128,7 @@ struct PageHeading<Content: View>: View {
     var showsTag = true
     var metadata: String = ""
     var subtitle: String = ""
+    var subtitleFont: Font = .body
     var status: QuestionStatusButton? = nil
     var editableTitle: EntryPageTitle? = nil
     @ViewBuilder var content: () -> Content
@@ -148,7 +152,7 @@ struct PageHeading<Content: View>: View {
                 }
             }
             if !subtitle.isEmpty {
-                Text(subtitle).font(.body).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(subtitle).font(subtitleFont).foregroundStyle(.secondary).textSelection(.enabled)
             }
         }
         .padding(.horizontal, 24).padding(.top, 22).padding(.bottom, 18)

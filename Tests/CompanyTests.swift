@@ -196,7 +196,7 @@ import AppKit
         // Category tags name the company pages, not borrowed topic kinds.
         try check(CompanyPage.cruxes.category.label == "Inquiries", "关键问题页沿用 Inquiries")
         try check(CompanyPage.scenarios.category.label == "Scenarios" && CompanyPage.snapshot.category.label == "Snapshot" &&
-                  CompanyPage.checklist.category.label == "Red Flags" && m.companyAccent(for: .judgments)?.label == "Judgment", "页面分类标签")
+                  CompanyPage.checklist.category.label == "Red Flags" && m.companyAccent(for: .judgmentEditor)?.label == "Judgment", "页面分类标签")
 
         // A batch run with a stand-in Claude CLI writes files in the company folder and reports them.
         try await verifyRun(m, company: company, root: root)

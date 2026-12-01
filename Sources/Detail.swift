@@ -10,11 +10,10 @@ struct ProjectDetail: View {
     }
     @ViewBuilder var body: some View {
         switch m.place {
-        case .judgments: StockThesis(m: m, company: p).id(p.id)
         case .company(let page): CompanyPageView(m: m, company: p, page: page).id(p.id + page.rawValue)
         case .judgmentEditor: StockJudgmentEditor(m: m, company: p)
         case .overview:
-            if p.info.stock != nil { CompanyHome(m: m, company: p).id(p.id) }
+            if p.info.stock != nil { StockCompass(m: m, company: p).id(p.id) }
             else { overview }
         case .preliminary: preliminary
         case .group(.references): ReferenceDirectory(m: m)
