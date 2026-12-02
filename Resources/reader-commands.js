@@ -49,6 +49,26 @@ function performEditorCommand(command) {
   }
   send({action:'rich',command,start,length});
 }
+function dropPageLink(path, link, x, y) {
+  if (file !== path || !state?.editable) return false;
+  const edit = activeBlock, body = edit ? paragraphBody(edit) : state.body;
+  const field = edit?.field;
+  let at;
+  if (field && document.elementFromPoint(x,y) === field && !edit.grid) {
+    at = fieldStart(edit) + caretLayout.measure(field, measure => {
+      const row = Math.min(field.value.length, caretLayout.lowerBound(field.value.length, n => measure(n).bottom > y));
+      return caretLayout.nearest(field, measure, measure(row).top, x);
+    });
+  } else {
+    const point = document.caretRangeFromPoint(x,y);
+    at = point && article.contains(point.startContainer) && point.startContainer !== article
+      ? sourcePoint(point.startContainer,point.startOffset) : y < article.getBoundingClientRect().top ? 0 : state.body.length;
+    if (edit && at >= edit.end) at += blockValue(edit).length - (edit.end - edit.start);
+  }
+  if (edit) flushField(edit);
+  send({action:'rich', start:Math.min(body.length, at), body, insertion:markdownPageLink(link), viewportY:y});
+  return true;
+}
 document.addEventListener('dragover',e=>{if(state?.editable && e.dataTransfer.types.includes('Files'))e.preventDefault();});
 document.addEventListener('drop',async e=>{
   if(!state?.editable)return;

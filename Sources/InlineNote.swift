@@ -13,6 +13,7 @@ import AppKit
     var caret: Int
     enum Mode { case paragraph, title, document, rich }
     var initialCommand: String?
+    var initialInsertion: String?
     var viewportY: Double?
     var selectionLength = 0
     let mode: Mode
@@ -123,6 +124,16 @@ struct NoteBody: View {
         let note = m.inlineNote.flatMap { $0.path == path ? $0 : nil }
         VStack(spacing: 0) {
             Reader(model: m, path: path, bodyText: note?.text ?? text, extract: extract, questionHistory: history)
+                .dropDestination(for: PageLink.self) { links, point in
+                    guard links.count == 1, let link = links.first, m.canEditNote(path),
+                          m.currentNotePath == path, let web = m.readerWeb else { return false }
+                    web.callAsyncJavaScript("return dropPageLink(file, link, x, y)",
+                        arguments: ["file": path, "link": link.fields, "x": point.x, "y": point.y],
+                        in: nil, in: .page) { result in
+                            if case .failure(let error) = result { m.error = error.localizedDescription }
+                        }
+                    return true
+                }
             if let note { NoteEditingControls(m: m, draft: note) }
         }
     }

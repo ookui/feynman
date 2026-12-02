@@ -40,8 +40,10 @@ function render(data) {
     editor.selectImageAt(data.editOffset || 0, data.viewportY);
   } else {
     editor.locate(data.editOffset || 0, data.selectionLength || 0, data.viewportY);
-    if (data.initialCommand) performEditorCommand(data.initialCommand);
+    if (data.initialInsertion) editor.action('insertText', data.initialInsertion);
+    else if (data.initialCommand) performEditorCommand(data.initialCommand);
   }
+  if (data.initialInsertion || data.initialCommand) send({action:"didStartRich"});
 }
 // The system pasteboard carries HTML tables, rich links and native screenshots.
 async function pasteNote(event) {
@@ -82,12 +84,14 @@ function performEditorCommand(id) {
       index=(index+(dir||1)+hits.length)%hits.length;editor.showSearchResult(hits,hits[index]);
     },()=>editor.setHighlights([]));return;
   }
-  if(id==='edit.link'){
-    const saved=editor.getState().selection, a=Math.min(saved.head,saved.anchor),b=Math.max(saved.head,saved.anchor);
-    const dialog=document.createElement('dialog'),form=document.createElement('form'),input=document.createElement('input'),ok=document.createElement('button');
-    input.placeholder='链接地址';input.required=true;ok.textContent='插入链接';form.append(input,ok);dialog.append(form);document.body.append(dialog);
-    form.onsubmit=e=>{e.preventDefault();const url=input.value;dialog.close();editor.locate(a,b-a);editor.action('insertText','['+(editor.getText().slice(a,b)||url)+']('+url.replaceAll(' ','%20')+')');};
-    dialog.onclose=()=>dialog.remove();dialog.showModal();input.focus();return;
-  }
+  if(id==='edit.link') return choosePageLink(editor, session.editID);
   return editor.action(id);
+}
+
+function dropPageLink(file, link, x, y) {
+  if (session?.file !== file || !session.editable || document.querySelector('dialog[open]')) return false;
+  const at = editor.dropOffset(x,y);
+  editor.locate(at,0,y);
+  editor.action('insertText', markdownPageLink(link));
+  return true;
 }

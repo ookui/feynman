@@ -1584,9 +1584,9 @@
       }
       return renderedEndpoint(x,y,target);
     }
-    function imageDropPoint(e) {
-      if (e.target.closest('.sima-end-entry')) return text.length;
-      return textEndpoint(e.clientX,e.clientY)?.offset ?? (e.clientY < doc.getBoundingClientRect().top ? 0 : text.length);
+    function dropOffset(x, y) {
+      if (document.elementFromPoint(x,y)?.closest('.sima-end-entry')) return text.length;
+      return textEndpoint(x,y)?.offset ?? (y < doc.getBoundingClientRect().top ? 0 : text.length);
     }
     on(viewport,'dragover',e=>{
       if (!options.onAsset || !e.dataTransfer?.types.includes('Files') || e.target.closest('.sima-references,dialog')) return;
@@ -1599,7 +1599,7 @@
       if (!files.length) return;
       e.preventDefault();
       e.stopPropagation();
-      const at = imageDropPoint(e);
+      const at = dropOffset(e.clientX, e.clientY);
       void insertImages(files,at,at,{preview:true, separateParagraph:!!e.target.closest('.sima-end-entry')});
     },{capture:true});
     on(viewport,'paste',e=>{
@@ -1677,7 +1677,7 @@
       path:options.path, getText:()=>text, locate,
       replace:next=>replace(0,text.length,next,0)
     });
-    return {getText:()=>text,selectImageAt,setText,getState,setState,focus,locate,outlineLocations,centeredHeading,goToHeading,goToBeginning,showSearchResult,action,setHighlights,
+    return {getText:()=>text,dropOffset,selectImageAt,setText,getState,setState,focus,locate,outlineLocations,centeredHeading,goToHeading,goToBeginning,showSearchResult,action,setHighlights,
       refreshImages(wikiOnly = false){
         const selector = wikiOnly ? 'img[data-wiki-image]' : 'img[data-markdown-src]';
         for (const img of doc.querySelectorAll(selector)) {

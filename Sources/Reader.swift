@@ -15,6 +15,7 @@ struct ReaderData: Codable, Equatable {
     var sourceOffset: Int?
     var editID: UUID?
     var initialCommand: String?
+    var initialInsertion: String?
     var viewportY: Double?
     var selectionLength: Int?
     var editOffset: Int?
@@ -35,6 +36,7 @@ struct Reader: NSViewRepresentable {
         config.setURLSchemeHandler(context.coordinator, forURLScheme: "feynman-image")
         config.setURLSchemeHandler(context.coordinator, forURLScheme: "feynman-media")
         config.userContentController.add(context.coordinator, name: "reader")
+        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "linkCatalog")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "notePaste")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "tableCopy")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "selectionClipboard")
@@ -60,7 +62,7 @@ struct Reader: NSViewRepresentable {
                               deletedIDs: model.snapshot.deletedIDs.sorted(), deletedPaths: model.snapshot.deletedPaths.sorted(), fragment: model.headingFragment, questionHistory: questionHistory,
                               searchLanding: model.searchLanding.flatMap { $0.path == path ? $0 : nil }, searchNavigation: model.searchNavigation,
                               sourceOffset: model.readingPosition.flatMap { $0.path == path ? $0.offset : nil },
-                              editID: note?.id, initialCommand: note?.initialCommand, viewportY: note?.viewportY, selectionLength: note?.selectionLength, editOffset: note?.caret,
+                              editID: note?.id, initialCommand: note?.initialCommand, initialInsertion: note?.initialInsertion, viewportY: note?.viewportY, selectionLength: note?.selectionLength, editOffset: note?.caret,
                               editable: editable, doubleClickDelay: NSEvent.doubleClickInterval * 1000,
                               kinds: model.project?.info.stock == nil ? nil : Kind.companyKinds.filter { $0 != .references }.map(\.rawValue))
         if bridge.data != data { bridge.data = data; bridge.render(web) }
@@ -70,6 +72,7 @@ struct Reader: NSViewRepresentable {
         let controller = web.configuration.userContentController
         controller.removeScriptMessageHandler(forName: "imageImport", contentWorld: .page)
         controller.removeScriptMessageHandler(forName: "selectionClipboard", contentWorld: .page)
+        controller.removeScriptMessageHandler(forName: "linkCatalog", contentWorld: .page)
         controller.removeScriptMessageHandler(forName: "reader")
         controller.removeScriptMessageHandler(forName: "notePaste", contentWorld: .page)
         controller.removeScriptMessageHandler(forName: "tableCopy", contentWorld: .page)
@@ -171,6 +174,21 @@ struct Reader: NSViewRepresentable {
                   data?.editable != false, model.canEditNote(note.path), note.path == data?.file, m["id"] as? String == note.id.uuidString else {
                 replyHandler(nil, "当前段落已结束编辑。"); return
             }
+            if message.name == "linkCatalog" {
+                if m["scope"] as? String == "pages" {
+                    replyHandler(model.linkPages.map(\.fields), nil)
+                } else if let root = model.root, let project = model.project {
+                    let lakehouse = try? model.lakehouseRoot()
+                    let excluded = Set(model.snapshot.all.map(\.path) + model.snapshot.indexedDocuments)
+                    Task {
+                        let files = await Task.detached(priority: .userInitiated) {
+                            PageLink.files(workspace: root, project: project.url, lakehouse: lakehouse, excluding: excluded).map(\.fields)
+                        }.value
+                        replyHandler(files, nil)
+                    }
+                } else { replyHandler([], nil) }
+                return
+            }
             if message.name == "tableCopy" {
                 guard let text = m["text"] as? String, let whole = m["whole"] as? Bool else {
                     replyHandler(nil, "无法读取选中的表格。"); return
@@ -206,12 +224,18 @@ struct Reader: NSViewRepresentable {
                     model.refresh()
                     return
                 }
+                if let expected = m["body"] as? String, expected != (model.inlineNote?.text ?? data?.body) { return }
                 model.beginInlineNote(path, offset: start, mode: .rich)
                 if let draft = model.inlineNote, draft.mode == .rich, draft.path == path {
                     draft.selectionLength = m["length"] as? Int ?? 0
                     draft.initialCommand = m["command"] as? String
+                    draft.initialInsertion = m["insertion"] as? String
                     draft.viewportY = m["viewportY"] as? Double
                 }
+            case "didStartRich":
+                guard let draft = model.inlineNote, m["id"] as? String == draft.id.uuidString else { return }
+                draft.initialCommand = nil
+                draft.initialInsertion = nil
             case "dropImages":
                 guard data?.editable == true, model.canEditNote(path), let body = m["body"] as? String,
                       let offset = m["at"] as? Int, let value = m["value"] as? String,
@@ -310,6 +334,7 @@ extension Workspace {
                 if let fragment { go(place, fragment: fragment) }
                 return
             }
+            if target == "feynman://atlas" { home(); return }
             if target.hasPrefix("feynman://research?") { try followEvidence(href); return }
             if target.hasPrefix("feynman:") {
                 guard let e = snapshot.resolve(String(target.dropFirst(8))) else { throw Failure("关联条目已删除或尚未同步。") }
@@ -317,9 +342,13 @@ extension Workspace {
             }
             let isWeb = MaterialLinks.isWeb(href)
             let isLocalReader = !path.hasPrefix("library:") && !path.hasPrefix("lakehouse:")
-            if let key = MaterialLinks.key(isWeb ? href : target, from: path),
-               (isLocalReader || isWeb || target.hasPrefix("project:") || target.hasPrefix("library:") || target.hasPrefix("lakehouse:")),
-               snapshot.entry(at: path)?.kind != .references {
+            let scoped = ["project:", "library:", "lakehouse:"].contains(where: target.hasPrefix)
+            // Markdown renderers percent-encode destinations. Resolve them once, including literal % and # in filenames.
+            var asset = target
+            if scoped, let decoded = target.removingPercentEncoding, decoded != target,
+               let url = try? assetURL(decoded), fm.fileExists(atPath: url.path) { asset = decoded }
+            if let key = MaterialLinks.key(isWeb ? href : asset, from: path),
+               (isLocalReader || isWeb || scoped), snapshot.entry(at: path)?.kind != .references {
                 if !isWeb, let url = try? assetURL(key), Self.isMarkdown(url), fm.fileExists(atPath: url.path) {
                     let location = try documentKey(for: url)
                     if let entry = snapshot.entry(at: location) { go(.entry(entry.id), fragment: fragment) }
@@ -330,11 +359,8 @@ extension Workspace {
                 if snapshot.unlistedMaterials.contains(key) { go(.entry(try registerMaterial(key).id), fragment: fragment); return }
             }
             if isWeb, let url = URL(string: href) { NSWorkspace.shared.open(url); return }
-            if ["library:", "project:", "lakehouse:"].contains(where: target.hasPrefix) {
-                let decoded = target.removingPercentEncoding ?? target
-                let original = try? assetURL(target)
-                let file = try original.flatMap { fm.fileExists(atPath: $0.path) ? $0 : nil } ?? assetURL(decoded)
-                try openAsset(file, fragment: fragment); return
+            if scoped {
+                try openAsset(assetURL(asset), fragment: fragment); return
             }
             let part = String(target.prefix { $0 != "?" }).removingPercentEncoding ?? target
             guard !part.isEmpty else { return }

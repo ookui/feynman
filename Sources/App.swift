@@ -410,6 +410,7 @@ struct Sidebar: View {
                 Spacer()
             }
         }.buttonStyle(SidebarLinkStyle(selected: m.place == place, color: (hover ?? category)?.color ?? leaf, verticalInset: 6))
+        .pageLinkDrag(m.pageLink(label, place))
     }
     func toggle(_ name: String) {
         if m.expanded.contains(name) { m.expanded.remove(name) } else { m.expanded.insert(name) }
@@ -422,7 +423,7 @@ struct Sidebar: View {
                 Label { Text(verbatim: "Atlas").font(.system(size: 16, weight: .bold)).foregroundStyle(ink) } icon: {
                     Image(systemName: "house").foregroundStyle(PageCategory.atlas.color)
                 }
-            }.buttonStyle(SidebarLinkStyle(selected: m.project == nil, color: PageCategory.atlas.color, horizontalInset: 8, verticalInset: 8)).padding(.horizontal,10)
+            }.buttonStyle(SidebarLinkStyle(selected: m.project == nil, color: PageCategory.atlas.color, horizontalInset: 8, verticalInset: 8)).pageLinkDrag(PageLink(title: "Atlas", href: "feynman://atlas", detail: "Atlas")).padding(.horizontal,10)
             Divider().padding(.vertical,8)
             if m.project != nil {
                 HStack(spacing: 4) {
@@ -469,6 +470,7 @@ struct Sidebar: View {
                                     } icon: { Image(systemName: "house").foregroundStyle(PageCategory.stock.color) }
                                     .labelStyle(OutlineLabelStyle())
                                 }.buttonStyle(SidebarLinkStyle(selected: m.place == .overview, color: PageCategory.stock.color, verticalInset: 6))
+                                    .pageLinkDrag(m.pageLink(PageCategory.compass.label, .overview))
                                     .help("打开公司首页").accessibilityIdentifier("stock.home")
                                     .padding(.bottom, 4)
                                 CompanyOutline(m: m).labelStyle(OutlineLabelStyle())
@@ -501,7 +503,7 @@ struct Sidebar: View {
                                                     if let page = o.page { Text("第 \(page) 页").foregroundStyle(.secondary) }
                                                     highlighted(o.before + o.match + o.after, ranges: [NSRange(location: o.before.utf16.count, length: o.match.utf16.count)]).lineLimit(2)
                                                 }.font(.caption).foregroundStyle(.secondary)
-                                            }.buttonStyle(SidebarLinkStyle(selected:m.searchLanding == o)).padding(.leading,14)
+                                            }.buttonStyle(SidebarLinkStyle(selected:m.searchLanding == o)).pageLinkDrag(m.pageLink(hit.item)).padding(.leading,14)
                                         }
                                         if hit.occurrences.count > (rowLimits[hit.id] ?? 5) {
                                             Button("显示更多") { rowLimits[hit.id,default:5] += 25 }.buttonStyle(.link).padding(.leading,18)
@@ -532,6 +534,7 @@ struct Sidebar: View {
                     Text("\(m.snapshot.reports.count)").foregroundStyle(.secondary)
                 }
             }.buttonStyle(SidebarLinkStyle())
+                .pageLinkDrag(m.pageLink("Preliminary", m.snapshot.reports.last.map(Place.doc) ?? .preliminary))
             SidebarDisclosure(expanded: m.expanded.contains("reports"), title: "Preliminary") { toggle("reports") }
         }
         if m.expanded.contains("reports") { ForEach(m.snapshot.reports,id:\.self) { r in row(documentLabel(r),nil,.doc(r), hover: .report).padding(.leading,40) } }
@@ -541,6 +544,7 @@ struct Sidebar: View {
                 Button { m.go(.group(k)); m.expanded.insert(k.rawValue) } label: {
                     HStack(spacing: 6) { CategoryTag(category: .kind(k), compact: true); Text(k.englishLabel).lineLimit(1).minimumScaleFactor(0.85); Spacer(minLength: 1); Text("\(entries.count + (k == .references ? m.snapshot.unlistedMaterials.count : 0))").font(.caption).foregroundStyle(.secondary) }
                 }.buttonStyle(SidebarLinkStyle(selected: m.place == .group(k), color: PageCategory.kind(k).color))
+                    .pageLinkDrag(m.pageLink(k.englishLabel, .group(k)))
                 if k == .references {
                     Menu { AddReferenceActions(m: m) } label: { Image(systemName: "plus").font(.caption) }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("添加参考资料")
@@ -555,6 +559,7 @@ struct Sidebar: View {
                     row("网页链接", .webLinks, .webLinks).padding(.leading, 27).modifier(ReferenceFileDrop(m: m))
                     ForEach(m.snapshot.unlistedMaterials.filter { !MaterialLinks.isWeb($0) },id:\.self) { path in
                         Button { m.attempt { m.go(.entry(try m.registerMaterial(path).id)) } } label: { Text((path as NSString).lastPathComponent).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(SidebarLinkStyle(color: PageCategory.kind(k).color)).padding(.leading,42)
+                            .pageLinkDrag(.material(path))
                             .contextMenu { Button("删除…", role: .destructive) { m.dialog = .removeMaterial(path) } }
                     }
                 }
@@ -570,6 +575,7 @@ struct Sidebar: View {
                                 if e.origin == "预研提取" { Tag(text:e.origin,color:Color(white: 0.42)) }
                             }
                         }.buttonStyle(SidebarLinkStyle(selected: m.place == .entry(e.id), color: PageCategory.kind(k).color)).padding(.leading,42).help(e.title).contextMenu { EntryActions(m: m, entry: e) }
+                            .pageLinkDrag(m.pageLink(e.title, .entry(e.id)))
                     }
                 }
             }
@@ -607,6 +613,7 @@ struct Sidebar: View {
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())
             }.buttonStyle(SidebarLinkStyle(selected: selected)).help(item.title)
+                .pageLinkDrag(m.pageLink(item))
             Button {
                 if pinned { m.removeRetainedItem(item) } else { m.retainSearchItems([item]) }
             } label: { Image(systemName: pinned ? "pin.fill" : "pin") }

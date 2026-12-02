@@ -168,6 +168,7 @@ struct ProjectDetail: View {
                     EntityStockActions(m: m, topic: p, entity: e).id(e.id)
                 }
                 Menu("更多") {
+                    if m.canEditNote(e.path) { Button("Insert Link…") { m.editorCommand("edit.link") } }
                     Button(e.core ? "取消核心标记" : "标为核心条目") { m.toggleCore(e) }
                     if e.kind != .questions { Button("用 AI 修订正文") { m.launch(.revise, context:e.path) } }
                     EntryHierarchyActions(m: m, entry: e)
@@ -201,6 +202,7 @@ struct ProjectDetail: View {
 
     private func documentActions(_ path: String, _ body: String) -> some View {
         PageActions {
+            if m.canEditNote(path) { Button("Insert Link…") { m.editorCommand("edit.link") } }
             if path == "memo.md", !body.clean.isEmpty { Button("回写到知识库…") { m.launch(.publish,context:path) } }
             if path.hasPrefix("reports/") {
                 Button("用 AI 修订报告") { m.launch(.revise, context:path) }

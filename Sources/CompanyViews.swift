@@ -22,6 +22,7 @@ struct CompanyOutline: View {
                 if let count { Text(String(count)).font(UI.label).foregroundStyle(.secondary) }
             }
         }.buttonStyle(SidebarLinkStyle(selected: m.place == place, color: category.color, verticalInset: 7))
+        .pageLinkDrag(m.pageLink(category.label, place))
     }
 
     /// The question tree uses the same key the workspace expands when a question page opens.
@@ -49,6 +50,7 @@ struct CompanyOutline: View {
                     Text(String(cruxes.count)).font(UI.label).foregroundStyle(.secondary)
                 }
             }.buttonStyle(SidebarLinkStyle(selected: m.place == .company(.cruxes), color: CompanyPage.cruxes.category.color, verticalInset: 7))
+                .pageLinkDrag(m.pageLink(CompanyPage.cruxes.category.label, .company(.cruxes)))
                 .accessibilityIdentifier("company.cruxes")
             disclosure(open, key: treeKey, name: "关键问题")
         }
@@ -91,6 +93,7 @@ extension CompanyOutline {
                     Text(String(flags)).font(UI.label).foregroundStyle(.secondary)
                 }
             }.buttonStyle(SidebarLinkStyle(selected: m.place == .company(.checklist), color: CompanyPage.checklist.category.color, verticalInset: 7))
+                .pageLinkDrag(m.pageLink(CompanyPage.checklist.category.label, .company(.checklist)))
             disclosure(open, key: flagKey, name: "排雷问题")
         }.onChange(of: current, initial: true) { _, selected in
             if selected { m.expanded.insert(flagKey) }

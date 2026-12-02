@@ -116,12 +116,7 @@ extension Workspace {
 
     func copyEvidence(_ title: String, target: String) {
         guard let project else { return }
-        var components = URLComponents()
-        components.scheme = "feynman"
-        components.host = "research"
-        components.queryItems = [URLQueryItem(name: "project", value: project.id), URLQueryItem(name: "target", value: target)]
-        components.fragment = headingFragment
-        guard let url = components.url else { return }
+        let url = PageLink.researchURL(projectID: project.id, target: target, fragment: headingFragment)
         let safeTitle = title.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "]", with: "\\]")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString("[\(safeTitle)](<\(url.absoluteString)>)", forType: .string)

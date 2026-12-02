@@ -4,8 +4,10 @@ import UniformTypeIdentifiers
 private struct EntryDrag: Codable, Transferable {
     let projectID: String
     let entryID: String
+    let link: PageLink
     static var transferRepresentation: some TransferRepresentation {
         CodableRepresentation(contentType: UTType(exportedAs: "local.feynman.research.outline-entry"))
+        ProxyRepresentation(exporting: \.link)
     }
 }
 
@@ -94,8 +96,11 @@ private struct EntryTreeRow: View {
     }
 
     @ViewBuilder private var dragSource: some View {
-        if m.snapshot.hierarchy.children(of: entry).isEmpty, let project = m.project {
-            row.draggable(EntryDrag(projectID: project.id, entryID: entry.id))
+        if let project = m.project {
+            let link = PageLink.page(entry.title, .entry(entry.id), in: project)
+            if m.snapshot.hierarchy.children(of: entry).isEmpty {
+                row.draggable(EntryDrag(projectID: project.id, entryID: entry.id, link: link))
+            } else { row.draggable(link) }
         } else { row }
     }
 

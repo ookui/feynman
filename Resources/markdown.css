@@ -4,3 +4,14 @@ html,body,#editor{height:100%;margin:0}dialog{font:14px -apple-system,sans-serif
 .sima-editor ::highlight(sima-drag){background-color:#b0cdef}
 .sima-editor.sima-range-drag ::selection{background-color:transparent}
 .sima-editor.sima-range-drag .sima-text-pair > textarea::selection{background-color:transparent}
+
+#page-link-picker {width:min(480px,85vw);padding:18px;color:var(--text);box-shadow:0 10px 42px #0002}
+#page-link-picker h2 {margin:0 0 12px;font-size:17px}
+#page-link-picker input {width:100%;min-width:0;box-sizing:border-box;padding:8px;font:inherit}
+#page-link-results {max-height:min(320px,45vh);overflow:auto;margin-top:8px}
+#page-link-results [role=option] {padding:6px 9px;border-radius:4px;cursor:pointer}
+#page-link-results [aria-selected=true] {background:#dde6f2}
+#page-link-results [role=option]:hover {background:#e6ebf0}
+#page-link-results strong,#page-link-results small {display:block;overflow-wrap:anywhere}
+#page-link-results small,#page-link-picker [role=status] {font-size:11px;color:var(--muted)}
+#page-link-picker footer {display:flex;justify-content:flex-end;margin-top:8px}
