@@ -27,19 +27,6 @@ struct CompanyOutline: View {
     /// The question tree uses the same key the workspace expands when a question page opens.
     private var treeKey: String { Kind.questions.rawValue }
 
-    private func item(_ entry: Entry, depth: Int, candidate: Bool = false) -> some View {
-        Button { m.go(.entry(entry.id)) } label: {
-            HStack(spacing: 5) {
-                Text(entry.title).lineLimit(1).foregroundStyle(candidate ? Color.secondary : ink)
-                Spacer(minLength: 2)
-                if candidate { Text("候选").font(.system(size: 10)).foregroundStyle(CompanyPage.cruxes.category.color) }
-                else if entry.answered { Image(systemName: "checkmark").font(.system(size: 9)).foregroundStyle(.secondary) }
-            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-        }.buttonStyle(SidebarLinkStyle(selected: m.place == .entry(entry.id), color: CompanyPage.cruxes.category.color))
-            .padding(.leading, CGFloat(10 + 16 * depth)).help(entry.title)
-            .contextMenu { EntryActions(m: m, entry: entry) }
-    }
-
     private func disclosure(_ open: Bool, key: String, name: String) -> some View {
         SidebarDisclosure(expanded: open, title: name) {
             if open { m.expanded.remove(key) } else { m.expanded.insert(key) }
@@ -66,12 +53,9 @@ struct CompanyOutline: View {
             disclosure(open, key: treeKey, name: "关键问题")
         }
         if open {
-            ForEach(cruxes) { crux in
-                item(crux, depth: 1)
-                ForEach(m.subQuestions(of: crux)) { sub in item(sub, depth: 2) }
-            }
-            ForEach(candidates) { candidate in item(candidate, depth: 1, candidate: true) }
-            if cruxes.isEmpty && candidates.isEmpty {
+            let roots = cruxes + candidates + m.otherQuestions
+            ForEach(roots) { root in EntryTreeBranch(m: m, root: root) }
+            if roots.isEmpty {
                 Text("尚无关键问题").font(UI.label).foregroundStyle(.secondary).padding(.leading, 26).padding(.vertical, 3)
             }
         }
@@ -90,9 +74,11 @@ struct CompanyOutline: View {
 extension CompanyOutline {
     /// 排雷清单 with the questions raised from its items nested below, like the key-question tree.
     @ViewBuilder var checklistTree: some View {
-        let questions = m.flagQuestions
+        let questions = m.flagQuestions.filter { m.snapshot.hierarchy.parentID(of: $0) == nil }
         let flags = m.checklistItems.filter { m.checkStatus($0) == .flag }.count
-        let current = questions.contains { m.place == .entry($0.id) }
+        let current = questions.contains { root in
+            m.place == .entry(root.id) || m.snapshot.hierarchy.children(of: root).contains { m.place == .entry($0.id) }
+        }
         let open = m.expanded.contains(flagKey)
         HStack(spacing: 2) {
             Button { m.go(.company(.checklist)); m.expanded.insert(flagKey) } label: {
@@ -111,17 +97,7 @@ extension CompanyOutline {
         }
         if open {
             ForEach(questions) { question in
-                let status = m.checklistItems.first { $0.id == question.check }.map { m.checkStatus($0) } ?? .flag
-                Button { m.go(.entry(question.id)) } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: status.symbol).font(.system(size: 9)).foregroundStyle(status.color)
-                        Text(question.title.hasPrefix("排雷：") ? String(question.title.dropFirst(3)) : question.title).lineLimit(1).foregroundStyle(ink)
-                        Spacer(minLength: 2)
-                        if question.answered { Image(systemName: "checkmark").font(.system(size: 9)).foregroundStyle(.secondary) }
-                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(SidebarLinkStyle(selected: m.place == .entry(question.id), color: CompanyPage.checklist.category.color))
-                    .padding(.leading, 26).help(question.title)
-                    .contextMenu { EntryActions(m: m, entry: question) }
+                EntryTreeBranch(m: m, root: question, flagSection: true)
             }
             if questions.isEmpty {
                 Text("尚无升级的问题").font(UI.label).foregroundStyle(.secondary).padding(.leading, 26).padding(.vertical, 3)
@@ -358,7 +334,7 @@ struct CruxListPage: View {
             Divider()
             PageScroll {
                 CruxBoard(m: m)
-                ForEach(m.cruxes) { crux in
+                ForEach(m.cruxes + m.candidateCruxes + m.otherQuestions) { crux in
                     let subs = m.subQuestions(of: crux)
                     if !subs.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
@@ -943,8 +919,8 @@ struct CruxInspector: View {
                     Button("删除") { m.dismissCrux(question.id) }
                 }.padding(.bottom, 12)
             }
-            if question.role == "sub", let parent = m.snapshot.resolve(question.parent) {
-                Button("所属关键问题：" + parent.title) { m.go(.entry(parent.id)) }.buttonStyle(.link).font(UI.text)
+            if let id = m.snapshot.hierarchy.parentID(of: question), let parent = m.snapshot.resolve(id) {
+                Button("上级问题：" + parent.title) { m.go(.entry(parent.id)) }.buttonStyle(.link).font(UI.text)
                     .multilineTextAlignment(.leading).padding(.bottom, 12)
             }
             if question.role == "flag" {
@@ -965,7 +941,7 @@ struct CruxInspector: View {
             }
             dependencies
             events
-            if question.role == "crux" { subQuestions }
+            if m.snapshot.hierarchy.parentID(of: question) == nil { subQuestions }
         }
         .sheet(isPresented: $editing) { CruxEditor(m: m, question: question) }
     }
@@ -1039,7 +1015,7 @@ struct CruxInspector: View {
     private var subQuestions: some View {
         let subs = m.subQuestions(of: question)
         return InspectorSection(title: "子问题", count: subs.count) {
-            Button("添加…") { m.newSubQuestion(of: question) }
+            Button("添加…") { m.newChild(of: question) }
         } content: {
             if subs.isEmpty { InspectorEmpty(text: "尚无子问题") }
             ForEach(subs) { sub in
@@ -1228,7 +1204,9 @@ struct ImpactEditor: View {
     @State private var notes: [String: String] = [:]
     @State private var message = ""
 
-    private var questions: [Entry] { m.cruxes + m.flagQuestions + m.snapshot.entries.filter { $0.kind == .questions && $0.role == "sub" } }
+    private var questions: [Entry] {
+        m.snapshot.entries.filter { $0.kind == .questions && (($0.role == "crux" && !$0.candidate) || $0.role == "flag" || m.snapshot.hierarchy.parentID(of: $0) != nil) }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -1421,8 +1399,8 @@ struct CompanySummary {
     var cruxes: [Entry]
     static func load(_ stock: ProjectAt) -> CompanySummary {
         let book = (try? StockFiles.load(stock))?.0
-        let entries = (try? Files.scan(stock.url, indexSources: false))?.entries ?? []
-        let cruxes = entries.filter { $0.kind == .questions && $0.role == "crux" && !$0.candidate }
+        let snapshot = (try? Files.scan(stock.url, indexSources: false)) ?? Snapshot()
+        let cruxes = snapshot.entries.filter { $0.kind == .questions && $0.role == "crux" && !$0.candidate && snapshot.hierarchy.parentID(of: $0) == nil }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         return CompanySummary(latest: book?.history.first, cruxes: cruxes)
     }

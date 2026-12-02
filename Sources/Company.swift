@@ -494,16 +494,16 @@ extension Workspace {
     private func ordered(_ items: [Entry]) -> [Entry] {
         items.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
-    var cruxes: [Entry] { ordered(snapshot.entries.filter { $0.kind == .questions && $0.role == "crux" && !$0.candidate }) }
-    var candidateCruxes: [Entry] { ordered(snapshot.entries.filter { $0.kind == .questions && $0.role == "crux" && $0.candidate }) }
+    private var rootQuestions: [Entry] { snapshot.entries.filter { $0.kind == .questions && snapshot.hierarchy.parentID(of: $0) == nil } }
+    var cruxes: [Entry] { ordered(rootQuestions.filter { $0.role == "crux" && !$0.candidate }) }
+    var candidateCruxes: [Entry] { ordered(rootQuestions.filter { $0.role == "crux" && $0.candidate }) }
     var flagQuestions: [Entry] { ordered(snapshot.entries.filter { $0.kind == .questions && $0.role == "flag" }) }
     var otherQuestions: [Entry] {
-        ordered(snapshot.entries.filter { $0.kind == .questions && !["crux", "flag", "sub"].contains($0.role) })
+        ordered(rootQuestions.filter { !["crux", "flag"].contains($0.role) })
     }
     var dismissedCruxes: [Entry] { snapshot.all.filter { $0.kind == .questions && $0.deleted && $0.role == "crux" } }
     func subQuestions(of parent: Entry) -> [Entry] {
-        let ids = Set([parent.id] + parent.aliases)
-        return ordered(snapshot.entries.filter { $0.kind == .questions && $0.role == "sub" && ids.contains($0.parent) })
+        ordered(snapshot.hierarchy.children(of: parent))
     }
     var timeline: [Entry] {
         snapshot.entries.filter { $0.kind == .events }.sorted {
@@ -535,13 +535,6 @@ extension Workspace {
     func newCrux() {
         var entry = Entry(kind: .questions, title: "")
         entry.role = "crux"
-        dialog = .editor(Editor(entry: entry))
-    }
-    func newSubQuestion(of parent: Entry) {
-        var entry = Entry(kind: .questions, title: "")
-        entry.role = isCompany ? "sub" : ""
-        entry.parent = isCompany ? parent.id : ""
-        entry.links = [parent.id]
         dialog = .editor(Editor(entry: entry))
     }
     func newEvent(affecting question: Entry? = nil) {

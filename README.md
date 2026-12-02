@@ -87,7 +87,7 @@ assets: ["library:Library/行业访谈.pdf"]
 | `project.json` | 名称、研究缘起（`intent`）、代码、关联的专题实体 | 工作台 |
 | `snapshot.json` | 分部、季度序列、估值、反推的隐含预期、一致预期、市场主流说法 | AI |
 | `reports/base-v1.md` | 开题研究底稿，可划选建立问题或事件 | AI |
-| `questions/` | `role` 为 `crux`（关键问题）、`sub`（子问题，`parent` 指向关键问题）、`flag`（排雷异常，`check` 指向清单项）。AI 起草时写 `candidate: true`、`market_view`、`impact`、`evidence`、`tracking`；`my_view`、`kill` 由用户填写；`depends` 记录引用的专题条目及其指纹 | AI 与用户 |
+| `questions/` | `role` 为 `crux`（关键问题）、`sub`（子问题）、`flag`（排雷异常，`check` 指向清单项）。`parent` 指向同项目的顶层问题。AI 起草时写 `candidate: true`、`market_view`、`impact`、`evidence`、`tracking`；`my_view`、`kill` 由用户填写；`depends` 记录引用的专题条目及其指纹 | AI 与用户 |
 | `checklist.json` | 排雷清单，状态为 `ok`、`flag`、`na`、`unchecked` | AI |
 | `events/` | `date`、`source`，以及 `impacts`：`[{"question":"…","direction":"support|weaken|neutral","note":"…"}]` | AI 与用户 |
 | `scenarios.json` | 情景估值 | 工作台 |

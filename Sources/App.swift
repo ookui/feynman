@@ -558,13 +558,19 @@ struct Sidebar: View {
                             .contextMenu { Button("删除…", role: .destructive) { m.dialog = .removeMaterial(path) } }
                     }
                 }
-                ForEach(entries.filter { !m.snapshot.isWebReference($0) }) { e in
-                    Button { m.go(.entry(e.id)) } label: {
-                        HStack(spacing:6) {
-                            Text((e.core ? "★ " : "") + e.title).fontWeight(e.core ? .bold : .regular).lineLimit(1); Spacer(minLength:0)
-                            if e.origin == "预研提取" { Tag(text:e.origin,color:Color(white: 0.42)) }
-                        }
-                    }.buttonStyle(SidebarLinkStyle(selected: m.place == .entry(e.id), color: PageCategory.kind(k).color)).padding(.leading,42).help(e.title).contextMenu { EntryActions(m: m, entry: e) }
+                if k.supportsChildren {
+                    ForEach(entries.filter { m.snapshot.hierarchy.parentID(of: $0) == nil }) { root in
+                        EntryTreeBranch(m: m, root: root)
+                    }
+                } else {
+                    ForEach(entries.filter { !m.snapshot.isWebReference($0) }) { e in
+                        Button { m.go(.entry(e.id)) } label: {
+                            HStack(spacing:6) {
+                                Text((e.core ? "★ " : "") + e.title).fontWeight(e.core ? .bold : .regular).lineLimit(1); Spacer(minLength:0)
+                                if e.origin == "预研提取" { Tag(text:e.origin,color:Color(white: 0.42)) }
+                            }
+                        }.buttonStyle(SidebarLinkStyle(selected: m.place == .entry(e.id), color: PageCategory.kind(k).color)).padding(.leading,42).help(e.title).contextMenu { EntryActions(m: m, entry: e) }
+                    }
                 }
             }
         }

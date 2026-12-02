@@ -414,7 +414,7 @@ enum RunScope: Equatable {
             if !fm.fileExists(atPath: project.url.appendingPathComponent("preflight.done").path) { notes.append("没有写 preflight.done，开题可能没有完成。") }
             if state.snapshot == nil { notes.append(state.snapshotIssue ?? "没有生成 snapshot.json。") }
             if state.checklist == nil { notes.append(state.checklistIssue ?? "没有生成 checklist.json。") }
-            if !snapshot.entries.contains(where: { $0.kind == .questions && $0.role == "crux" }) { notes.append("没有起草关键问题。") }
+            if !snapshot.entries.contains(where: { $0.kind == .questions && $0.role == "crux" && snapshot.hierarchy.parentID(of: $0) == nil }) { notes.append("没有起草关键问题。") }
             if snapshot.reports.isEmpty { notes.append("没有写研究底稿。") }
         case .snapshot:
             if !changed.contains("snapshot.json") { notes.append("snapshot.json 没有更新。") }

@@ -49,9 +49,10 @@ struct Editor: Identifiable {
 }
 enum Dialog: Identifiable {
     case create, settings, continueProject, editor(Editor), merge(Entry), relate(Entry), remove(Entry), removeMaterial(String), backlinks(String), cite(Entry)
-    case submit(Entry), dependency(Entry), aiRun(UUID)
+    case submit(Entry), dependency(Entry), chooseChild(Entry), aiRun(UUID)
     var id: String {
         switch self {
+        case .chooseChild(let e): return "choose-child:" + e.id
         case .submit(let e): return "submit:" + e.id
         case .dependency(let e): return "dependency:" + e.id
         case .aiRun(let id): return "ai-run:" + id.uuidString
@@ -391,6 +392,10 @@ enum Dialog: Identifiable {
                 try Files.upgradeLegacySelections(in: project.url)
             }
             snapshot = try Files.scan(project.url)
+            if snapshot.entries.contains(where: snapshot.hasNestedParent) {
+                try Files.flattenLegacyParents(in: project.url)
+                snapshot = try Files.scan(project.url)
+            }
             if snapshot.needsLinkCleanup {
                 try Files.resumeLinkCleanup(in: project.url)
                 snapshot = try Files.scan(project.url)

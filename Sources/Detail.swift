@@ -100,11 +100,16 @@ struct ProjectDetail: View {
             VStack(alignment: .leading, spacing: 14) {
                 let entries = m.snapshot.entries.filter { $0.kind == k }
                 if entries.isEmpty { Text("本项目尚无" + k.label + "。").foregroundStyle(.secondary).padding(.vertical,12) }
-                ForEach(entries) { e in
+                ForEach(entries.filter { m.snapshot.hierarchy.parentID(of: $0) == nil }) { root in
                     VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            jump(e.title, k.symbol, .entry(e.id), e.origin, color: PageCategory.kind(k).color, core: e.core).contextMenu { EntryActions(m: m, entry: e) }
-                            if k == .questions { QuestionStatusButton(m: m, question: e) }
+                        groupRow(root)
+                        let children = m.snapshot.hierarchy.children(of: root)
+                        ForEach(children) { child in
+                            HStack(spacing: 6) {
+                                ChildGuide(last: child.id == children.last?.id)
+                                    .stroke(Color.secondary.opacity(0.48), lineWidth: 1).frame(width: 22)
+                                groupRow(child)
+                            }
                         }
                         Divider()
                     }
@@ -112,6 +117,14 @@ struct ProjectDetail: View {
             }.padding(.horizontal,24).padding(.bottom,24)
         }.frame(maxWidth: .infinity, alignment: .leading) }
     }
+    private func groupRow(_ entry: Entry) -> some View {
+        HStack {
+            jump(entry.title, entry.kind.symbol, .entry(entry.id), entry.origin, color: PageCategory.kind(entry.kind).color, core: entry.core)
+                .contextMenu { EntryActions(m: m, entry: entry) }
+            if entry.kind == .questions { QuestionStatusButton(m: m, question: entry) }
+        }
+    }
+
     // One reader stays mounted when history moves between a report and an entry.
     // Only its data and heading change, retaining the already-loaded WebKit scripts.
     private func notePage(path: String, entry: Entry?) -> some View {
@@ -157,12 +170,12 @@ struct ProjectDetail: View {
                 Menu("更多") {
                     Button(e.core ? "取消核心标记" : "标为核心条目") { m.toggleCore(e) }
                     if e.kind != .questions { Button("用 AI 修订正文") { m.launch(.revise, context:e.path) } }
+                    EntryHierarchyActions(m: m, entry: e)
                     if e.kind == .questions {
-                        Button("添加子问题…") { m.newSubQuestion(of: e) }
                         Button(e.answered ? "重新打开问题" : "标为已回答") { m.toggleQuestionStatus(e.id) }
                         if p.info.stock != nil {
                             if e.role == "crux" { Button("移出关键问题") { m.attempt { try m.updateEntry(e.id) { $0.role = ""; $0.candidate = false } } } }
-                            else { Button("设为关键问题") { m.attempt { try m.updateEntry(e.id) { $0.role = "crux"; $0.candidate = false; $0.parent = "" } } } }
+                            else { Button("设为关键问题") { m.attempt { try m.updateEntry(e.id) { $0.setParent(nil, in: m.snapshot); $0.role = "crux"; $0.candidate = false } } } }
                             Button("关联行业依据…") { m.dialog = .dependency(e) }
                             Button("新建行业问题…") { m.dialog = .submit(e) }
                         }

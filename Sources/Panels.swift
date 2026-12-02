@@ -88,6 +88,26 @@ struct Panels: View {
                     m.dialog=nil; m.go(.entry(item.id)); m.launch(.question, context:item.path)
                 }.keyboardShortcut(.defaultAction).disabled(!options.contains { $0.id == picked })
             }
+        case .chooseChild(let root):
+            Text("为「" + root.title + "」增加" + root.kind.childLabel).font(.title3.bold())
+            TextField("搜索已有条目", text: $query)
+            let candidates = self.options(from: m.snapshot.entries.filter { m.snapshot.hierarchy.accepts($0, under: root) })
+            if candidates.isEmpty { Text("没有可选的同类条目。").foregroundStyle(.secondary) }
+            List(candidates, selection: $picked) { item in
+                HStack {
+                    Text(item.title)
+                    Spacer()
+                    if let id = m.snapshot.hierarchy.parentID(of: item), let previous = m.snapshot.resolve(id) {
+                        Text("当前上级：" + previous.title).font(.caption).foregroundStyle(.secondary)
+                    }
+                }.tag(item.id)
+            }.frame(height: 185)
+            HStack {
+                Spacer(); cancel()
+                Button("设为" + root.kind.childLabel) {
+                    m.attempt { try m.moveEntry(picked, under: root.id); m.dialog = nil }
+                }.keyboardShortcut(.defaultAction).disabled(!candidates.contains { $0.id == picked })
+            }
         case .merge(let e), .relate(let e):
             let merging: Bool = { if case .merge = dialog { return true }; return false }()
             let current = m.snapshot.resolve(e.id)

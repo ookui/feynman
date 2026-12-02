@@ -49,7 +49,7 @@ import AppKit
         let topicRaw = try Files.contents(Files.child(topic.url, topicQuestion.path))!
         try check(!topicRaw.contains("role:") && !topicRaw.contains("market_view") && !topicRaw.contains("depends"), "专题条目不写个股字段")
 
-        m.newSubQuestion(of: crux)
+        m.newChild(of: crux)
         guard case .editor(let editor)? = m.dialog, var sub = editor.entry else { throw Failure("子问题编辑框") }
         try check(sub.role == "sub" && sub.parent == crux.id && sub.links == [crux.id], "子问题带上级与关联")
         sub.title = "日本门店的复购"

@@ -7,6 +7,7 @@ struct EntryActions: View {
     @ObservedObject var m: Workspace
     let entry: Entry
     var body: some View {
+        EntryHierarchyActions(m: m, entry: entry)
         Button(entry.core ? "取消核心标记" : "标为核心条目") { m.toggleCore(entry) }
         Button("关联条目…") { m.dialog = .relate(entry) }
         if entry.kind == .references && m.project?.info.stock == nil { ReportLinksMenu(m: m, entry: entry) }

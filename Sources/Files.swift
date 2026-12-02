@@ -98,10 +98,10 @@ struct Entry: Identifiable, Hashable {
     var core = false
     var answered = false
     var questionHistory: [ResearchTurn] = []
+    var parent = ""
     // Company workspace fields. Topic entries leave them empty and never write them.
     var role = ""
     var candidate = false
-    var parent = ""
     var check = ""
     var marketView = ""
     var myView = ""
@@ -167,6 +167,10 @@ struct Entry: Identifiable, Hashable {
             if kind == .references { item.retiredAssets = Array(Set(retiredAssets + assets.filter { $0.hasPrefix("project:") })).sorted() }
             item.links = []; item.assets = []; item.anchors = []; item.reportLinks = []
         } else {
+            if ids.contains(parent) {
+                item.parent = ""
+                if item.role == "sub" { item.role = "" }
+            }
             item.links.removeAll { ids.contains($0) }
             item.anchors.removeAll { paths.contains($0.report) }
             item.reportLinks.removeAll { paths.contains($0) }
@@ -227,6 +231,7 @@ struct Snapshot {
     private var entryOffsets: [String: Int] = [:]
     private(set) var deletedIDs: Set<String> = []
     private(set) var deletedPaths: Set<String> = []
+    private(set) var hierarchy = EntryHierarchy()
     var reports: [String] = []
     var documents: [String] = []
     var issues: [String] = []
@@ -245,6 +250,7 @@ struct Snapshot {
         for (index, entry) in entries.enumerated() {
             for id in [entry.id] + entry.aliases where entryOffsets[id] == nil { entryOffsets[id] = index }
         }
+        hierarchy = EntryHierarchy(entries: entries, offsets: entryOffsets)
         deletedIDs = Set(all.filter(\.deleted).flatMap { [$0.id] + $0.aliases }).subtracting(entryOffsets.keys)
         deletedPaths = Set(all.filter { deletedIDs.contains($0.id) }.flatMap { item in
             [item.path, item.original.flatMap { Document($0).string("legacy_path") }].compactMap { $0 }
@@ -430,6 +436,11 @@ enum Files {
             } else if snapshot.all.contains(where: { $0.id == entry.id || $0.aliases.contains(entry.id) }) {
                 throw Failure("条目编号已使用，请重新创建条目。")
             }
+            if !entry.deleted, !entry.parent.isEmpty, snapshot.resolve(entry.id)?.parent != entry.parent {
+                guard let parent = snapshot.resolve(entry.parent), snapshot.hierarchy.accepts(entry, under: parent) else {
+                    throw Failure("只能将没有子项的同类条目放在顶层条目下。请刷新后重新选择。")
+                }
+            }
             let item = entry.clearingLinks(to: snapshot.deletedIDs, paths: snapshot.deletedPaths)
             written = try persist(item, in: root)
             if item.deleted { try pruneLinks(in: root, snapshot: scan(root)) }
@@ -530,6 +541,9 @@ enum Files {
             guard snapshot.resolve(source.id)?.id == source.id,
                   snapshot.resolve(target.id)?.id == target.id,
                   snapshot.resolve(source.id)?.original == source.original else { throw Failure("条目已更新、合并或删除，请重新选择。") }
+            if !snapshot.hierarchy.children(of: source).isEmpty, snapshot.hierarchy.parentID(of: target) != nil {
+                throw Failure("带有子项的条目只能合并到顶层条目。")
+            }
             try saveMerged(source, into: target, at: root)
         }
     }
