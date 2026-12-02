@@ -79,7 +79,9 @@ struct MarkdownCommands: Commands {
             item("Bold","format.bold","b")
             item("Italic","format.italic","i")
             item("Strikethrough","format.strike")
-            item("Highlight","format.highlight")
+            item("Highlight","format.highlight","h",[.command,.shift])
+            item("Highlight Color…","format.highlight.choose")
+            item("Clear Highlight","format.highlight.clear")
             item("Inline Code","format.code","e")
         }
         CommandMenu("Table") {
@@ -121,12 +123,22 @@ extension Workspace {
     }
 
     func editHistory(redo: Bool) {
-        if inlineNote?.mode == .rich, dialog == nil, let web = readerWeb,
-           let responder = NSApp.keyWindow?.firstResponder as? NSView,
-           responder === web || responder.isDescendant(of: web) {
+        let nativeAction = Selector(redo ? "redo:" : "undo:")
+        guard let mode = inlineNote?.mode, dialog == nil, let web = readerWeb,
+              let responder = NSApp.keyWindow?.firstResponder as? NSView,
+              responder === web || responder.isDescendant(of: web) else {
+            NSApp.sendAction(nativeAction, to: nil, from: nil)
+            return
+        }
+        if mode == .rich {
             editorCommand(redo ? "edit.redo" : "edit.undo")
+        } else if mode == .paragraph {
+            web.callAsyncJavaScript("return replayManualHighlight(redo)", arguments: ["redo": redo], in: nil, in: .page) { result in
+                if case .success(let handled) = result, handled as? Bool == true { return }
+                if NSApp.keyWindow?.firstResponder === responder { NSApp.sendAction(nativeAction, to: nil, from: nil) }
+            }
         } else {
-            NSApp.sendAction(Selector(redo ? "redo:" : "undo:"), to: nil, from: nil)
+            NSApp.sendAction(nativeAction, to: nil, from: nil)
         }
     }
 

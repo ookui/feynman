@@ -147,6 +147,7 @@ for (const [kind, label] of Object.entries({concepts:'概念', entities:'实体'
   button.onclick = () => { if (draft) send({action:'extract',kind,anchor:draft}); bar.hidden = true; };
   bar.append(button);
 }
+ManualHighlight.addButtons(bar,command=>performEditorCommand(command));
 const sourceBlocks = new WeakMap();
 let documentLinks;
 function cleanHTML(markdown) { return sanitize(marked.parse(markdown), file); }
@@ -200,6 +201,7 @@ function renderHistory(turns, expanded, openTurns) {
   article.append(details);
 }
 function render(data) {
+  ManualHighlight.useColor(data.highlightColor);
   const searchMoved = data.searchNavigation && data.searchNavigation !== state?.searchNavigation;
   if(searchMoved || data.searchLanding && data.file !== file) requestAnimationFrame(()=>{if(state?.file===data.file) revealSearchHit(data.searchLanding);});
   if (composingRange && data.file===file && data.body===state.body && data.editID===state.editID) {
@@ -217,7 +219,8 @@ function render(data) {
     state = {...data, body: state.body};
     return;
   }
-  if (sameSession && data.body === state.body) { state = data; return; }
+  if (sameSession && data.body === state.body && JSON.stringify(data.marks)===JSON.stringify(state.marks) &&
+      JSON.stringify(data.focus)===JSON.stringify(state.focus)) { state = data; return; }
   const begin = data.editID && !sameSession;
   disposeBlock(activeBlock);
   activeBlock = null;
@@ -361,20 +364,35 @@ function paint(data, keepScroll = false) {
 }
 document.addEventListener('selectionchange', () => {
   const selection=getSelection();
-  if (activeBlock?.field === document.activeElement || !state?.extract || !selection.rangeCount || selection.isCollapsed) { bar.hidden=true; return; }
-  const range=selection.getRangeAt(0);
-  draft=makeDraft(positionForRange(range),'selection');
-  if (!draft) { bar.hidden=true; return; }
-  for (const button of bar.querySelectorAll('button')) button.hidden = Array.isArray(state.kinds) && !state.kinds.includes(button.dataset.kind);
+  if (!state) { bar.hidden=true; return; }
+  const field=activeBlock?.field;
+  let rect,editable;
+  if (field && field===document.activeElement) {
+    if (field.selectionStart===field.selectionEnd) { bar.hidden=true; return; }
+    draft=null;
+    editable=state.editable;
+    rect=field.getBoundingClientRect();
+  } else {
+    if (!selection.rangeCount || selection.isCollapsed) { bar.hidden=true; return; }
+    const range=selection.getRangeAt(0);
+    draft=state.extract ? makeDraft(positionForRange(range),'selection') : null;
+    editable=state.editable && article.contains(range.commonAncestorContainer) &&
+      ![...article.querySelectorAll('details')].some(details=>range.intersectsNode(details));
+    rect=range.getBoundingClientRect();
+  }
+  if (!draft && !editable) { bar.hidden=true; return; }
+  for (const button of bar.querySelectorAll('button')) {
+    button.hidden = button.dataset.kind ? !draft || (Array.isArray(state.kinds) && !state.kinds.includes(button.dataset.kind)) : !editable;
+  }
   bar.hidden=false;
-  const rect=range.getBoundingClientRect(),box=bar.getBoundingClientRect();
+  const box=bar.getBoundingClientRect();
   bar.style.left=Math.max(4,Math.min(rect.left,innerWidth-box.width-5))+'px';
   bar.style.top=Math.max(4,Math.min(rect.bottom+6,innerHeight-box.height-5))+'px';
 });
 let editTimer, activeBlock, pendingClick, verticalX = null, pointerDown = false;
 function editorHasFocus(edit) {
   const focused = document.activeElement;
-  return edit.holder.contains(focused) || (edit.grid && !!focused?.closest('.sima-table-menu'));
+  return edit.holder.contains(focused) || !!focused?.closest('.highlight-picker[open]') || (edit.grid && !!focused?.closest('.sima-table-menu'));
 }
 function disposeBlock(edit) {
   edit?.holder.closest('li')?.classList.remove('typing-list-marker');
@@ -441,6 +459,7 @@ function openBlockAt(offset, targetY = null, target = null) {
     send({action:'endParagraph',id:state.editID,caret:offset});
     return;
   }
+  if (target?.deletion?.manualHighlight && target.body!==state.body) return;
   if (target?.deletion && target.body===state.body && state.editID) {
     getSelection().removeAllRanges();
     article.removeAttribute('contenteditable');

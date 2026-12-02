@@ -16,7 +16,7 @@ function sanitize(html, sourceFile = file) {
     if (/^(?:[a-z][\w+.-]*:|\/)/i.test(src)) return '';
     return (image ? 'feynman-image' : 'feynman-media') + '://local/?' + new URLSearchParams({file:sourceFile, src});
   };
-  const allowed = new Set('P BR HR H1 H2 H3 H4 H5 H6 UL OL LI STRONG EM B I S DEL CODE PRE BLOCKQUOTE TABLE THEAD TBODY TFOOT TR TH TD CAPTION COLGROUP COL A IMG SUP SUB FIGURE FIGCAPTION DIV SPAN VIDEO SOURCE'.split(' '));
+  const allowed = new Set('MARK P BR HR H1 H2 H3 H4 H5 H6 UL OL LI STRONG EM B I S DEL CODE PRE BLOCKQUOTE TABLE THEAD TBODY TFOOT TR TH TD CAPTION COLGROUP COL A IMG SUP SUB FIGURE FIGCAPTION DIV SPAN VIDEO SOURCE'.split(' '));
   for (const el of Array.from(template.content.querySelectorAll('*'))) {
     if (el.matches('li input[type=checkbox]')) {
       const box = document.createElement('input');
@@ -28,6 +28,7 @@ function sanitize(html, sourceFile = file) {
     const imageRaw = el.tagName === 'IMG' && (el.getAttribute('data-image-markdown') || el.outerHTML);
     const href = el.getAttribute('href'), alt = el.getAttribute('alt'), src = el.getAttribute('src');
     const preserved = [];
+    if (el.tagName === 'MARK' && ManualHighlight.valid(el.dataset.hl)) preserved.push(['data-hl',el.dataset.hl]);
     if (el.matches('td,th')) {
       for (const key of ['rowspan', 'colspan']) {
         const value = el.getAttribute(key);

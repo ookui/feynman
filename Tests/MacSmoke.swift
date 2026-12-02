@@ -25,7 +25,7 @@ import WebKit
         guard ready else { throw Failure("WebKit 阅读器未加载") }
         let readerResult = try await web.evaluateJavaScript("""
           (() => {
-            if ([...bar.querySelectorAll('button')].map(b=>b.textContent).join(',') !== '概念,实体,事件,问题') return '划选类型不正确';
+            if ([...bar.querySelectorAll('button[data-kind]')].map(b=>b.textContent).join(',') !== '概念,实体,事件,问题') return '划选类型不正确';
             const a = {report:'reports/base-v1.md',section:'研究',quote:'合约',prefix:'先例，',suffix:'确认。'};
             const view = {file:a.report,body:'# 研究\\n\\n早期合约。\\n\\n先例，**合约**确认。\\n\\n| 公司 | 事件 |\\n|---|---|\\n| 甲 | 签约 |',marks:[{id:'1',kind:'concepts',title:'概念',anchor:a}],focus:a,extract:true,scroll:0};
             render(view);
@@ -51,6 +51,31 @@ import WebKit
             throw Failure("点击高亮未带回对应的出处")
         }
         print(result)
+        let manual = try await web.evaluateJavaScript(#"""
+          (() => {
+            const file='reports/base-v1.md', body='一段 **合约** 和[原文](feynman:other)。';
+            const anchor={report:file,section:'',quote:'合约',prefix:'一段 ',suffix:' 和原文。'};
+            const view={file,body,editable:true,extract:true,marks:[{id:'item',kind:'concepts',title:'合约',anchor}],scroll:0};
+            render(view);
+            const range=document.createRange();
+            range.selectNodeContents(article.querySelector('p'));
+            getSelection().removeAllRanges(); getSelection().addRange(range);
+            performEditorCommand('format.highlight.choose');
+            document.querySelector('.highlight-picker [data-hl=org]').click();
+            render({...view,editID:'highlight',editOffset:pendingClick.offset});
+            if (!article.querySelector('mark[data-hl=org] mark.concepts[role=button]') ||
+                article.querySelector('a')?.getAttribute('href')!=='feynman:other' ||
+                index.text!=='一段 合约 和原文。') return '引用与链接渲染异常';
+            const saved=state.body;
+            if (!replayManualHighlight(false) || state.body!==body || !replayManualHighlight(true) ||
+                state.body!==saved) return '撤销重做异常';
+            render({...view,body:saved});
+            if (!article.querySelector('a mark[data-hl=org]')) return '重新打开时链接高亮缺失';
+            return true;
+          })()
+        """#)
+        guard manual as? Bool == true else { throw Failure(String(describing:manual)) }
+        print("手动高亮通过：选色、基础报告引文、链接、撤销重做与重新打开")
         let historyResult = try await web.evaluateJavaScript("""
           (() => {
             const data = {file:'questions/history.md',body:'整合后的总结。',marks:[],extract:false,scroll:0,deletedIDs:[],deletedPaths:[],
@@ -181,6 +206,33 @@ import WebKit
         """#)
         guard lists as? Bool == true else { throw Failure("列表编辑测试失败") }
         print("列表通过：输入符号、同级回车、编辑文字对齐、缩进、退回正文和子项归属")
+        web.loadFileURL(resources.appendingPathComponent("markdown.html"), allowingReadAccessTo:resources)
+        for _ in 0..<100 {
+            if (try? await web.evaluateJavaScript("typeof SimaEditor === 'object' && typeof highlightTools !== 'undefined'") as? Bool) == true { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let richHighlight = try await web.evaluateJavaScript(#"""
+          (() => {
+            const body='第一段。\n\n- 第二段含有[链接](feynman:live)。';
+            render({file:'memo.md',editID:'memo',editable:true,body,editOffset:0,highlightColor:'books'});
+            editor.locate(0,body.length);
+            performEditorCommand('format.highlight');
+            if (document.querySelectorAll('.sima-block mark[data-hl=books]').length<3 ||
+                !document.querySelector('.sima-block li a[href="feynman:live"] mark')) return '富文本高亮与链接';
+            const marked=editor.getText();
+            performEditorCommand('edit.undo');
+            if (editor.getText()!==body) return '富文本撤销';
+            performEditorCommand('edit.redo');
+            if (editor.getText()!==marked) return '富文本重做';
+            editor.locate(marked.indexOf('第一段'),2);
+            performEditorCommand('format.highlight.choose');
+            document.querySelector('.highlight-picker [data-hl=event]').click();
+            if (!editor.getText().includes('<mark data-hl="event">第一</mark><mark data-hl="books">段。')) return '局部换色';
+            return true;
+          })()
+        """#)
+        guard richHighlight as? Bool == true else { throw Failure(String(describing:richHighlight)) }
+        print("富文本编辑通过：跨段高亮、保留链接、撤销重做、已选颜色和局部换色")
         try await checkGraphRedraw(web, resources: resources)
         if CommandLine.arguments.contains("--terminal") {
             let root=fm.temporaryDirectory.appendingPathComponent("Feynman-Smoke-" + UUID().uuidString)

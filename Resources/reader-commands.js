@@ -1,18 +1,25 @@
-function sourcePoint(node, offset) {
+function sourcePoint(node, offset, strict=false) {
   const parent=node.nodeType===Node.TEXT_NODE ? node.parentElement : node;
   let owner=parent;
   while(owner && owner!==article && !editableSpan(owner))owner=owner.parentElement;
   const span=owner && editableSpan(owner);
-  if(!span)return 0;
+  if(!span)return strict ? null : 0;
+  const raw=state.body.slice(span.start,span.end);
+  const projection=owner.matches('pre') ? {text:raw,offset:n=>n} : ManualHighlight.textProjection(raw);
+  const source=projection.text;
   const walker=document.createTreeWalker(owner,NodeFilter.SHOW_TEXT);
-  let at=span.start;
+  let at=0;
   while(walker.nextNode()){
-    const n=walker.currentNode,found=state.body.indexOf(n.data,at);
-    if(found<0||found+n.length>span.end)continue;
-    if(n===node)return found+offset;
+    const n=walker.currentNode,found=source.indexOf(n.data,at);
+    if(found<0||found+n.length>source.length)continue;
+    if(n===node)return span.start+projection.offset(found+offset);
     at=found+n.length;
+    if (n.parentElement.closest('a') && source.startsWith('](',at)) {
+      const end=source.indexOf(')',at+2);
+      if (end>=0) at=end+1;
+    }
   }
-  return span.start;
+  return strict ? null : span.start;
 }
 function performEditorCommand(command) {
   if(command==='edit.find'){
@@ -22,11 +29,18 @@ function performEditorCommand(command) {
   if(activeBlock?.grid && command.startsWith('table.') && command!=='table.insert'){
     activeBlock.grid.action(command.slice(6));return;
   }
+  const highlighting=command.startsWith('format.highlight');
   let start=state.sourceOffset||0, length=0;
   const selection=getSelection();
   if(activeBlock?.field && !activeBlock.grid){
     const field=activeBlock.field;start=fieldStart(activeBlock)+field.selectionStart;length=field.selectionEnd-field.selectionStart;
-  }else if(activeBlock)start=blockCaret(activeBlock);
+  }else if(activeBlock) {
+    start=blockCaret(activeBlock);
+    if (highlighting && activeBlock.grid && activeBlock.range) {
+      start=activeBlock.start+activeBlock.range[0];
+      length=activeBlock.range[1]-activeBlock.range[0];
+    }
+  }
   else if(selection.rangeCount && article.contains(selection.anchorNode)){
     const range=selection.getRangeAt(0);
     if (range.collapsed) start=sourcePoint(range.startContainer,range.startOffset);
@@ -42,11 +56,32 @@ function performEditorCommand(command) {
         last=n;
       }
       if(first && last) {
-        start=sourcePoint(first,first===range.startContainer ? range.startOffset : 0);
-        length=Math.max(0,sourcePoint(last,last===range.endContainer ? range.endOffset : last.length)-start);
+        const a=sourcePoint(first,first===range.startContainer ? range.startOffset : 0,highlighting);
+        const b=sourcePoint(last,last===range.endContainer ? range.endOffset : last.length,highlighting);
+        if (a!==null && b!==null) { start=a; length=Math.max(0,b-a); }
       }
     }
   }
+  if (highlighting && length) {
+    const body=activeBlock ? paragraphBody(activeBlock) : state.body, path=file, sessionID=state.editID;
+    const apply=color=>{
+      if (path!==file || !state.editable || sessionID!==state.editID ||
+          body!==(activeBlock ? paragraphBody(activeBlock) : state.body)) return;
+      const change=ManualHighlight.edit(body,start,start+length,color);
+      if (!change) return;
+      const step={manualHighlight:true,start:change.start,removed:body.slice(change.start,change.end),
+        value:change.value,caret:change.start+change.value.length,restoreCaret:start};
+      if (state.editID) {
+        getSelection().removeAllRanges();
+        recordBlockSplice(step);
+      } else commitRange(step);
+    };
+    if (command==='format.highlight.choose') ManualHighlight.choose(apply);
+    else apply(command==='format.highlight.clear' ? 'clear' : 'toggle');
+    return;
+  }
+  if (command==='format.highlight.choose') { ManualHighlight.choose(()=>{}); return; }
+  if (highlighting && !length) { tell('请先选中要高亮的文字。'); return; }
   send({action:'rich',command,start,length});
 }
 function dropPageLink(path, link, x, y) {

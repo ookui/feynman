@@ -29,6 +29,9 @@ function applyBlockSplice(step, restore) {
   if (step.imageIndex != null) {
     const image = article.querySelectorAll('img')[step.imageIndex];
     if (image && imageSources.get(image) === value) selectImage(image);
+  } else if (step.manualHighlight) {
+    article.tabIndex=-1;
+    article.focus({preventScroll:true});
   } else if (step.listBefore) restoreListSelection(restore ? step.listBefore : step.listAfter);
   else openBlockAt(caret,null,restore ? step.cell : null);
   if (restore && step.cellUndo && activeBlock?.grid) activeBlock.cellUndo.push(...step.cellUndo);
@@ -60,9 +63,23 @@ function removeTableBlock(edit, ordinal) {
     cell:{row:selection.top,column:selection.left}, cellUndo:edit.cellUndo});
 }
 
+function replayManualHighlight(redo) {
+  const from=redo ? blockHistory.redo : blockHistory.undo;
+  if (activeBlock || blockHistory.file!==file || state.body!==blockHistory.body || !from.at(-1)?.manualHighlight) return false;
+  const step=from.pop();
+  (redo ? blockHistory.undo : blockHistory.redo).push(step);
+  applyBlockSplice(step,!redo);
+  return true;
+}
+
 document.addEventListener('keydown', event => {
   if ((!event.metaKey && !event.ctrlKey) || event.altKey || event.key.toLowerCase()!=='z' ||
       event.isComposing || !state.editID || blockHistory.file!==file) return;
+  if (replayManualHighlight(event.shiftKey)) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
   const restore=!event.shiftKey;
   const from=restore ? blockHistory.undo : blockHistory.redo;
   if (!from.length) return;
@@ -145,7 +162,7 @@ function openTableBlock(original, span, offset, cell) {
       removeDeletedLinks(fragment,state);
       return fragment;
     },
-    selection:(_,end) => { edit.caret = end; },
+    selection:(start,end) => { edit.caret = end; edit.range = [start,end]; },
     openLink:href => send({action:'link',href}),
     change:(raw, position) => {
       undo.push({raw:edit.raw, row:position.row, column:position.column, widths:position.widthsBefore});

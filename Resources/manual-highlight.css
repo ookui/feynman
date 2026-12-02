@@ -1,0 +1,10 @@
+mark[data-hl] {color:inherit;cursor:text;border:0;border-radius:2px}
+mark[data-hl] mark[role=button] {background-color:transparent}
+.highlight-picker {padding:14px;background:#fafafa;color:#383838;border:1px solid #c7cad0;border-radius:9px;box-shadow:0 5px 26px #0002}
+.highlight-picker div {display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-bottom:8px}
+.highlight-picker button {font:13px -apple-system,sans-serif;color:inherit;padding:6px 10px;border:1px solid #0002;border-radius:4px;cursor:pointer}
+.highlight-picker button:focus-visible {outline:2px solid #395988}
+.highlight-tools {position:fixed;z-index:5;padding:4px;background:#fff;box-shadow:0 3px 16px #28282a24;border:1px solid #d2d2d2;border-radius:8px}
+.highlight-tools button {padding:5px 9px;font:13px -apple-system,sans-serif;border:0;border-radius:4px;background:transparent;color:#424851}
+.highlight-tools button:hover {background:#eee}
+.highlight-picker [aria-pressed=true] {border-color:#596f86}

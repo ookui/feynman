@@ -21,6 +21,7 @@ struct ReaderData: Codable, Equatable {
     var editOffset: Int?
     var editable: Bool?
     var doubleClickDelay: Double?
+    var highlightColor: String?
     var kinds: [String]?
 }
 struct Reader: NSViewRepresentable {
@@ -64,6 +65,7 @@ struct Reader: NSViewRepresentable {
                               sourceOffset: model.readingPosition.flatMap { $0.path == path ? $0.offset : nil },
                               editID: note?.id, initialCommand: note?.initialCommand, initialInsertion: note?.initialInsertion, viewportY: note?.viewportY, selectionLength: note?.selectionLength, editOffset: note?.caret,
                               editable: editable, doubleClickDelay: NSEvent.doubleClickInterval * 1000,
+                              highlightColor: UserDefaults.standard.string(forKey: "textHighlightColor"),
                               kinds: model.project?.info.stock == nil ? nil : Kind.companyKinds.filter { $0 != .references }.map(\.rawValue))
         if bridge.data != data { bridge.data = data; bridge.render(web) }
     }
@@ -218,6 +220,10 @@ struct Reader: NSViewRepresentable {
             guard message.frameInfo.isMainFrame, let m = message.body as? [String:Any], let path = m["file"] as? String, data?.file == path else { return }
             switch m["action"] as? String {
             case "error": model.error = m["message"] as? String
+            case "highlightColor":
+                guard data?.editable == true, let color = m["color"] as? String else { return }
+                UserDefaults.standard.set(color, forKey: "textHighlightColor")
+                data?.highlightColor = color
             case "rich":
                 guard data?.editable == true, let start = m["start"] as? Int else { return }
                 if model.inlineNote == nil, (try? model.text(path)).map({ Document($0).body }) != data?.body {

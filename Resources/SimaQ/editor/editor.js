@@ -519,7 +519,7 @@
     }
     // Build source positions only on demand. Markdown punctuation and link targets have no visible glyph.
     function mapNodes(b) {
-      const raw=text.slice(b.start,b.end), result=[];
+      const raw=ManualHighlight.visibleSource(text.slice(b.start,b.end)), result=[];
       let cursor=b.type==='yaml' ? (raw.match(/^[^\r\n]*(?:\r\n|\r|\n)/)?.[0].length || 0) : 0;
       const walker=document.createTreeWalker(b.node,NodeFilter.SHOW_TEXT);
       while(walker.nextNode()) {
@@ -882,6 +882,21 @@
         const inserted=typeof arg==='object'?String(arg?.text??''):String(arg??'');
         replace(from,to,inserted,clamp(arg?.cursor??inserted.length,0,inserted.length));return true;
       }
+      if (id.startsWith('format.highlight') && from!==to) {
+        const original=text;
+        const apply=color=>{
+          if (destroyed || original!==text) return;
+          const change=ManualHighlight.edit(text,from,to,color);
+          if (!change) return;
+          const caret=change.start+change.value.length;
+          write(change.start,change.end,change.value,{anchor:caret,head:caret});
+          draw(false);
+        };
+        if (id==='format.highlight.choose') ManualHighlight.choose(apply);
+        else apply(id==='format.highlight.clear' ? 'clear' : 'toggle');
+        return true;
+      }
+      if (id==='format.highlight.choose') { ManualHighlight.choose(()=>{}); return true; }
       const tokens={math:'$',bold:'**',italic:'*',strike:'~~',highlight:'==',code:'`'};
       if(id.startsWith('format.') && tokens[id.slice(7)]) {
         const t=tokens[id.slice(7)];

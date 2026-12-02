@@ -15,6 +15,7 @@ function replaceSelectedImage(fileName, body, start, raw, value) {
 let imageAlignmentActions = [];
 function render(data) {
   if(editor && data.editID===session.editID && data.file===session.file) return;
+  ManualHighlight.useColor(data.highlightColor);
   editor?.destroy(); session=data;lastBody=data.body;
   editor=SimaEditor.create(host,{text:data.body,path:data.file,
     writeTableClipboard:(text,whole)=>webkit.messageHandlers.tableCopy.postMessage({id:data.editID,text,whole}),
@@ -87,6 +88,31 @@ function performEditorCommand(id) {
   if(id==='edit.link') return choosePageLink(editor, session.editID);
   return editor.action(id);
 }
+
+// The rich editor may transfer a dragged selection into a textarea on mouseup.
+const highlightTools=document.createElement('div');
+highlightTools.className='highlight-tools';
+highlightTools.hidden=true;
+document.body.append(highlightTools);
+ManualHighlight.addButtons(highlightTools,command=>{
+  highlightTools.hidden=true;
+  performEditorCommand(command);
+});
+document.addEventListener('mouseup',event=>{
+  if (!host.contains(event.target) || !session?.editable || event.button!==0) return;
+  const {clientX,clientY}=event;
+  queueMicrotask(()=>{
+    const selection=editor.getState().selection;
+    if (selection.anchor===selection.head || document.querySelector('dialog[open]')) return;
+    highlightTools.hidden=false;
+    const box=highlightTools.getBoundingClientRect();
+    highlightTools.style.left=Math.max(4,Math.min(clientX,innerWidth-box.width-5))+'px';
+    highlightTools.style.top=Math.max(4,Math.min(clientY+8,innerHeight-box.height-5))+'px';
+  });
+});
+for (const type of ['mousedown','keydown','input','scroll']) document.addEventListener(type,event=>{
+  if (!highlightTools.contains(event.target)) highlightTools.hidden=true;
+},true);
 
 function dropPageLink(file, link, x, y) {
   if (session?.file !== file || !session.editable || document.querySelector('dialog[open]')) return false;

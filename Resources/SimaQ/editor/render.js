@@ -6,6 +6,7 @@
   const esc = md.utils.escapeHtml;
   const safeTag = html => html.replace(/<!--[\s\S]*?-->|<[^>]*>/g, tag => {
     if (/^<\/?(?:b|strong|i|em|s|del|u|sub|sup|mark|kbd|p|div|span|blockquote|ul|ol|li|table|thead|tbody|tr|th|td|details|summary|br|hr)\s*\/?\s*>$/i.test(tag)) return tag;
+    if (typeof ManualHighlight !== 'undefined' && ManualHighlight.openColor(tag)) return tag;
     return esc(tag);
   });
   md.renderer.rules.html_block = (t,i) => safeTag(t[i].content);
@@ -330,6 +331,38 @@
     });
     return blocks;
   }
+  // Block-level source maps identify the inline portions of Markdown, including
+  // continuation lines whose indentation or quote prefixes differ from the first.
+  function eachInlineSource(source,from,to,callback) {
+    const rows=Array.from(source.matchAll(/[^\r\n]*(?:\r\n|\r|\n|$)/g));
+    const normalized=source.replace(/\r\n?/g,'\n'), tokens=[], env={};
+    md.block.parse(normalized,md,env,tokens);
+    const yaml=/^---[^\S\r\n]*(?:\r\n|\r|\n)[\s\S]*?(?:\r\n|\r|\n)(?:---|\.\.\.)[^\S\r\n]*(?=\r|\n|$)/.exec(source);
+    for (const token of tokens) {
+      if (!token.map || !['inline','table_open'].includes(token.type)) continue;
+      const [first,last]=token.map, start=rows[first].index, end=rows[last]?.index ?? source.length;
+      if (end<=from || start>=to || start<(yaml?.[0].length ?? 0)) continue;
+      if (token.type==='table_open') {
+        const table=SimaTables.parse(source.slice(start,end));
+        for (const cell of table?.rows.flat() ?? []) {
+          if (cell.start!=null && start+cell.end>from && start+cell.start<to) callback(cell.text,[{pos:0,start:start+cell.start,length:cell.text.length}],env);
+        }
+        continue;
+      }
+      const lines=token.content.split('\n'), spans=[];
+      let pos=0;
+      for (const [i,line] of lines.entries()) {
+        const row=rows[first+i];
+        if (!row) break;
+        // Prefer the content after the structural prefix even for "- -" or "> >".
+        const offset=row[0].lastIndexOf(line);
+        if (offset<0) break;
+        spans.push({pos,start:row.index+offset,length:line.length});
+        pos+=line.length+1;
+      }
+      if (spans.length===lines.length) callback(token.content,spans,env);
+    }
+  }
   function renderBlock(block,options={}) {
     const src=block.source || '', env={...(block.context || context),...options};
     if(/^\s*\[toc\]\s*$/i.test(src)) return '<nav class="sima-toc">'+(env.headings||[]).map(h=>'<div class="sima-toc-level-'+h.level+'"><a href="#'+esc(h.id)+'">'+esc(h.title)+'</a></div>').join('')+'</nav>';
@@ -452,5 +485,5 @@
     await enhanceDiagrams(doc);
     return '<!doctype html>\n'+doc.documentElement.outerHTML;
   }
-  global.SimaRender={enhanceDiagrams,imageURL,imageLayout,parse,renderBlock,inline,render,referenceExcerpt,exportHTML:exportWithDiagrams,exportWithDiagrams};
+  global.SimaRender={eachInlineSource,enhanceDiagrams,imageURL,imageLayout,parse,renderBlock,inline,render,referenceExcerpt,exportHTML:exportWithDiagrams,exportWithDiagrams};
 })(globalThis);
