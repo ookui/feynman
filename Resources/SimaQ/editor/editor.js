@@ -269,6 +269,16 @@
       return {node,owner:block,type:'list_item',start:block.start+block.lineBounds.starts[first],
               end:block.start+block.lineBounds.ends[until-1]};
     }
+    function closeSVGSource(block) {
+      if (active === block && block?.type === 'sima_svg' && !composing) finishBlock();
+    }
+    on(document,'click',event => {
+      const block = active;
+      if (block?.type === 'sima_svg' && !block.node.contains(event.target)) {
+        queueMicrotask(() => closeSVGSource(block));
+      }
+    },{capture:true});
+    on(window,'blur',() => closeSVGSource(active));
     function fieldBlock(b, focus) {
       if (b.listItems) {
         if (!b.node.firstChild) drawBlock(b);
@@ -296,6 +306,10 @@
         b.markerMeasure.setAttribute('aria-hidden','true');
         pair.classList.add('sima-list-head');
         pair.append(b.markerMeasure);
+      }
+      if (b.type === 'sima_svg' && !source) {
+        b.node.onmouseleave = event => { if (!event.buttons) closeSVGSource(b); };
+        field.addEventListener('blur',() => queueMicrotask(() => closeSVGSource(b)));
       }
       pair.append(mirror,field);b.node.append(pair);paintInput();placeField(focus);
     }

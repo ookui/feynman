@@ -6,7 +6,14 @@ function tagImageSource(html,raw) {
   const escaped = raw.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;');
   return html.replace(/<img\b/i, () => '<img data-image-markdown="' + escaped + '"');
 }
-marked.use({renderer:{
+marked.use({extensions:[{
+  name:'feynmanSvg',level:'block',
+  tokenizer(source) {
+    const svg = SimaRender.svgBlock(source);
+    if (svg) return {type:'feynmanSvg', raw:svg.raw, html:svg.html};
+  },
+  renderer(token) { return tagImageSource(token.html,token.raw); }
+}],renderer:{
   image(token) { return tagImageSource(marked.Renderer.prototype.image.call(this,token),token.raw); },
   html(token) {
     // Preserve original quotes, attributes and spacing when the source uses HTML.
@@ -73,13 +80,25 @@ function selectImage(image, keepInput = false) {
   selectedImage = image;
   image.classList.add('selected-image');
   if (!keepInput) imageLine.value = imageSources.get(image) || image.alt;
-  imageLine.readOnly = !imageSourceRange(image);
+  imageLine.readOnly = isEmbeddedSVG(image) || !imageSourceRange(image);
   imageLine.style.width = (imageLine.value.length + 2) + 'ch';
   imageLine.hidden = false;
   imageResize.observe(image);
   imageResize.observe(article);
   positionImageLine();
 }
+function isEmbeddedSVG(image) {
+  return /^\s*<svg[\s/>]/.test(imageSources.get(image) || '');
+}
+function leaveSVGSource(event) {
+  if (isEmbeddedSVG(selectedImage) && !event.buttons &&
+      event.relatedTarget !== selectedImage && event.relatedTarget !== imageLine) clearImageSelection();
+}
+document.addEventListener('mouseout',event => {
+  if (event.target === selectedImage || event.target === imageLine) leaveSVGSource(event);
+});
+window.addEventListener('blur',() => { if (isEmbeddedSVG(selectedImage)) clearImageSelection(); });
+
 function imageForGesture(event) {
   let image = event.target.closest('img');
   if (!image || !article.contains(image)) return null;
@@ -153,7 +172,7 @@ document.addEventListener('mousedown',event => {
 },true);
 document.addEventListener('click',event => {
   const image = imageForGesture(event);
-  if (!image || !state?.editable || state.editID || event.detail > 1) return;
+  if (!image || isEmbeddedSVG(image) || !state?.editable || state.editID || event.detail > 1) return;
   const range = imageSourceRange(image);
   if (!range || range.raw.startsWith('<')) return;
   const path = file;

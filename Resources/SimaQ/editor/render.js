@@ -4,6 +4,41 @@
   if (!factory) throw new Error('markdown-it is required');
   const md = factory({html:true, linkify:true, breaks:false});
   const esc = md.utils.escapeHtml;
+  // A standalone SVG is one Markdown block, including blank lines inside the drawing.
+  // Load it as an image so its markup never joins the editor's live DOM.
+  function svgBlock(source) {
+    if (!/^ {0,3}<svg(?=[\s/>])/.test(source) || typeof DOMParser === 'undefined') return null;
+    const endTag = /<\/svg\s*>[ \t]*(?=\n|$)/g;
+    const empty = /^ {0,3}<svg(?:[^<>"']|"[^"]*"|'[^']*')*?\/>[ \t]*(?=\n|$)/.exec(source);
+    for (let match = empty || endTag.exec(source); match; match = endTag.exec(source)) {
+      const raw = source.slice(0,match.index + match[0].length);
+      const root = new DOMParser().parseFromString(raw, 'image/svg+xml').documentElement;
+      if (root.localName !== 'svg' || root.querySelector('parsererror')) continue;
+      const ns = 'http://www.w3.org/2000/svg';
+      if (root.namespaceURI && root.namespaceURI !== ns) return null;
+      let xml = raw;
+      if (!root.namespaceURI) {
+        root.setAttribute('xmlns',ns);
+        xml = new XMLSerializer().serializeToString(root);
+      }
+      const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
+      return {raw, html:'<img alt="' + esc(root.querySelector('title')?.textContent || 'SVG') + '" src="' + esc(url) + '">'};
+    }
+    return null;
+  }
+  md.block.ruler.before('html_block','sima_svg', (state,start,end,silent) => {
+    const at = state.bMarks[start] + state.tShift[start];
+    if (state.sCount[start] - state.blkIndent >= 4 || !state.src.startsWith('<svg',at)) return false;
+    const svg = svgBlock(state.src.slice(at,state.eMarks[end-1]));
+    if (!svg) return false;
+    if (silent) return true;
+    const token = state.push('sima_svg','',0);
+    state.line = start + svg.raw.split('\n').length;
+    token.map = [start,state.line];
+    token.content = svg.html;
+    return true;
+  },{alt:['paragraph','reference','blockquote','list']});
+  md.renderer.rules.sima_svg = (tokens,i) => tokens[i].content + '\n';
   const safeTag = (html, env) => html.replace(/<!--[\s\S]*?-->|<[^>]*>/g, tag => {
     if (/^<\/?(?:b|strong|i|em|s|del|u|sub|sup|mark|kbd|p|div|span|blockquote|ul|ol|li|table|thead|tbody|tr|th|td|details|summary|br|hr)\s*\/?\s*>$/i.test(tag)) return tag;
     if (typeof ManualHighlight !== 'undefined' && ManualHighlight.openColor(tag)) return tag;
@@ -494,5 +529,5 @@
     await enhanceDiagrams(doc);
     return '<!doctype html>\n'+doc.documentElement.outerHTML;
   }
-  global.SimaRender={eachInlineSource,enhanceDiagrams,imageURL,imageLayout,parse,renderBlock,inline,render,referenceExcerpt,exportHTML:exportWithDiagrams,exportWithDiagrams};
+  global.SimaRender={svgBlock,eachInlineSource,enhanceDiagrams,imageURL,imageLayout,parse,renderBlock,inline,render,referenceExcerpt,exportHTML:exportWithDiagrams,exportWithDiagrams};
 })(globalThis);
