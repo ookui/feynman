@@ -108,7 +108,7 @@ struct EntryRelations: View {
         var seen = Set<Anchor>()
         func add(_ anchor: Anchor, owner: String? = nil) {
             guard seen.insert(anchor).inserted else { return }
-            let source = [documentLabel(anchor.report), anchor.section].filter { !$0.isEmpty }.joined(separator: " · ")
+            let source = [model.snapshot.pageTitle(anchor.report), anchor.section].filter { !$0.isEmpty }.joined(separator: " · ")
             let label = owner.map { $0 + "的出处" } ?? (anchor.report.hasPrefix("reports/") ? "报告原文" : "原文出处")
             result.append(RelationNode(target: .quote(anchor), title: anchor.quote, typeLabel: RelationLabel.quote, detail: [RelationLabel.quote, label, source].filter { !$0.isEmpty }.joined(separator: " · "),
                                        icon: .quote))
@@ -123,7 +123,7 @@ struct EntryRelations: View {
         let documents = Set(entry.reportLinks).union(entry.kind == .references ? citing : [])
         for path in documents.sorted() where model.snapshot.entry(at: path) == nil && model.valid(.doc(path)) {
             let category = PageCategory(document: path)
-            result.append(RelationNode(target: .document(path), title: documentLabel(path), typeLabel: category.label,
+            result.append(RelationNode(target: .document(path), title: model.snapshot.pageTitle(path), typeLabel: category.label,
                                        detail: category.label, icon: path == "memo.md" ? .memo : .report))
         }
         if entry.kind == .references { return result }

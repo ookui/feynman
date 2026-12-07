@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum PageCategory {
-    case atlas, stock, compass, project, report, kind(Kind), webLinks, log, memo, images, documents
+    case atlas, stock, compass, project, roadmap, report, kind(Kind), webLinks, log, memo, images, documents
     case company(CompanyPage), judgment
 
     var graphFilterKey: String {
@@ -33,6 +33,7 @@ enum PageCategory {
         case .compass: return "Compass"
         case .atlas: return "Atlas"
         case .project: return "Project"
+        case .roadmap: return "Roadmap"
         case .report: return "Reports"
         case .kind(let kind): return kind.englishLabel
         case .webLinks: return "Web Links"
@@ -47,7 +48,7 @@ enum PageCategory {
         switch self {
         case .stock, .compass: return 0x197A67
         case .atlas: return 0x495AA6
-        case .project: return 0xD72E78
+        case .project, .roadmap: return 0xD72E78
         case .report: return 0x718615
         case .kind(.questions): return 0xC76509
         case .kind(.concepts): return 0xA53EC6

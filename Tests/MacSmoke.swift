@@ -208,7 +208,7 @@ import WebKit
         print("列表通过：输入符号、同级回车、编辑文字对齐、缩进、退回正文和子项归属")
         web.loadFileURL(resources.appendingPathComponent("markdown.html"), allowingReadAccessTo:resources)
         for _ in 0..<100 {
-            if (try? await web.evaluateJavaScript("typeof SimaEditor === 'object' && typeof highlightTools !== 'undefined'") as? Bool) == true { break }
+            if (try? await web.evaluateJavaScript("typeof SimaEditor === 'object' && typeof performEditorCommand === 'function'") as? Bool) == true { break }
             try await Task.sleep(for: .milliseconds(100))
         }
         let richHighlight = try await web.evaluateJavaScript(#"""

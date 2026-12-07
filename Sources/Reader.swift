@@ -24,6 +24,27 @@ struct ReaderData: Codable, Equatable {
     var highlightColor: String?
     var kinds: [String]?
 }
+final class NoteWebView: WKWebView {
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        guard let bridge = navigationDelegate as? Reader.Bridge, bridge.data?.editable == true,
+              bridge.rich || menu.items.contains(where: {
+                  $0.action == NSSelectorFromString("copy:") || $0.identifier?.rawValue == "WKMenuItemIdentifierCopy"
+              }) else { return }
+        menu.addItem(.separator())
+        for (title, command) in [("高亮", "format.highlight"), ("颜色…", "format.highlight.choose")] {
+            let item = menu.addItem(withTitle: title, action: #selector(highlightSelection(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = command
+        }
+    }
+
+    @objc private func highlightSelection(_ item: NSMenuItem) {
+        guard let command = item.representedObject as? String else { return }
+        callAsyncJavaScript("performEditorCommand(command)", arguments: ["command": command], in: nil, in: .page, completionHandler: nil)
+    }
+}
+
 struct Reader: NSViewRepresentable {
     @ObservedObject var model: Workspace
     var path: String
@@ -34,6 +55,8 @@ struct Reader: NSViewRepresentable {
     func makeCoordinator() -> Bridge { Bridge(model) }
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "attachmentLink")
+        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "attachmentImport")
         config.setURLSchemeHandler(context.coordinator, forURLScheme: "feynman-image")
         config.setURLSchemeHandler(context.coordinator, forURLScheme: "feynman-media")
         config.userContentController.add(context.coordinator, name: "reader")
@@ -42,7 +65,7 @@ struct Reader: NSViewRepresentable {
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "tableCopy")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "selectionClipboard")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "imageImport")
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = NoteWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         if let url = Bundle.main.url(forResource: "reader", withExtension: "html") { web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent()) }
         return web
@@ -67,11 +90,15 @@ struct Reader: NSViewRepresentable {
                               editable: editable, doubleClickDelay: NSEvent.doubleClickInterval * 1000,
                               highlightColor: UserDefaults.standard.string(forKey: "textHighlightColor"),
                               kinds: model.project?.info.stock == nil ? nil : Kind.companyKinds.filter { $0 != .references }.map(\.rawValue))
+        if bridge.data?.file != path || bridge.data?.editID != data.editID { bridge.attachmentImports.removeAll() }
         if bridge.data != data { bridge.data = data; bridge.render(web) }
     }
     static func dismantleNSView(_ web: WKWebView, coordinator: Bridge) {
         coordinator.imagePreview?.close()
         let controller = web.configuration.userContentController
+        coordinator.attachmentImports.removeAll()
+        controller.removeScriptMessageHandler(forName: "attachmentLink", contentWorld: .page)
+        controller.removeScriptMessageHandler(forName: "attachmentImport", contentWorld: .page)
         controller.removeScriptMessageHandler(forName: "imageImport", contentWorld: .page)
         controller.removeScriptMessageHandler(forName: "selectionClipboard", contentWorld: .page)
         controller.removeScriptMessageHandler(forName: "linkCatalog", contentWorld: .page)
@@ -81,6 +108,8 @@ struct Reader: NSViewRepresentable {
     }
     @MainActor final class Bridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply, WKURLSchemeHandler {
         let model: Workspace; var data: ReaderData?; var ready = false
+        var attachmentImports: [String: AttachmentImport] = [:]
+        private var streams: [ObjectIdentifier: Task<Void, Never>] = [:]
         var rich = false
         var imagePreview: ReaderImagePanel?
         init(_ model: Workspace) { self.model = model }
@@ -107,8 +136,7 @@ struct Reader: NSViewRepresentable {
             let key = try model.documentKey(for: image)
             if key.hasPrefix("lakehouse:"), !path.hasPrefix("lakehouse:") { throw Failure("图片超出工作目录。") }
             if request.scheme == "feynman-media" {
-                guard let type = UTType(filenameExtension: image.pathExtension), type.conforms(to: .movie),
-                      let mime = type.preferredMIMEType else { throw Failure("视频格式无效。") }
+                guard let mime = NoteVideo.mime(image.pathExtension) else { throw Failure("视频格式无效。") }
                 return (image, mime)
             }
             if image.pathExtension.lowercased() == "svg" { return (image,"image/svg+xml") }
@@ -122,13 +150,22 @@ struct Reader: NSViewRepresentable {
             do {
                 guard let request = task.request.url else { throw Failure("图片路径无效。") }
                 let (image, mime) = try localMedia(request)
+                if request.scheme == "feynman-media" {
+                    let key = ObjectIdentifier(task)
+                    streams[key] = Task { @MainActor in
+                        defer { streams[key] = nil }
+                        do { try await serveVideo(task, url: image, mime: mime) }
+                        catch { if !Task.isCancelled { task.didFailWithError(error) } }
+                    }
+                    return
+                }
                 let bytes = try Data(contentsOf: image, options: .mappedIfSafe)
                 task.didReceive(URLResponse(url: request, mimeType: mime, expectedContentLength: bytes.count, textEncodingName: nil))
                 task.didReceive(bytes)
                 task.didFinish()
             } catch { task.didFailWithError(error) }
         }
-        func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+        func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) { streams.removeValue(forKey: ObjectIdentifier(task))?.cancel() }
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             let page = rich ? "markdown" : "reader"
@@ -138,6 +175,32 @@ struct Reader: NSViewRepresentable {
         var pasteboard: NSPasteboard = .general
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                    replyHandler: @escaping (Any?, String?) -> Void) {
+            if message.name == "attachmentLink" {
+                guard message.frameInfo.isMainFrame, let m = message.body as? [String: Any],
+                      let path = m["file"] as? String, path == data?.file, data?.editable == true, model.canEditNote(path),
+                      let href = m["href"] as? String, ["project:", "library:", "lakehouse:"].contains(where: href.hasPrefix)
+                else { replyHandler(nil, "无法在当前页面插入该文件。"); return }
+                do {
+                    let key = href.removingPercentEncoding ?? href
+                    let file = try model.assetURL(key)
+                    let local = try model.documentKey(for: file)
+                    if model.snapshot.indexedDocuments.contains(local) || model.snapshot.entry(at: local) != nil ||
+                        UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) == true {
+                        replyHandler(nil, nil)
+                    } else {
+                        replyHandler(try PageAttachment.insert(file, name: file.lastPathComponent, beside: model.documentURL(path),
+                                                               label: m["label"] as? String ?? ""), nil)
+                    }
+                } catch { replyHandler(nil, error.localizedDescription) }
+                return
+            }
+            if message.name == "attachmentImport" {
+                guard message.frameInfo.isMainFrame, let m = message.body as? [String: Any], let file = m["file"] as? String,
+                      file == data?.file, data?.editable == true, model.canEditNote(file) else { replyHandler(nil, "当前页面无法导入附件。"); return }
+                do { replyHandler(try receiveAttachment(m, note: model.documentURL(file)), nil) }
+                catch { replyHandler(nil, error.localizedDescription) }
+                return
+            }
             if message.name == "imageImport" {
                 guard message.frameInfo.isMainFrame, let m = message.body as? [String: Any], let file = m["file"] as? String,
                       file == data?.file, data?.editable == true, model.canEditNote(file),
@@ -165,6 +228,9 @@ struct Reader: NSViewRepresentable {
                     pasteboard.clearContents()
                     if pasteboard.writeObjects([item]) { replyHandler(true,nil) }
                     else { replyHandler(nil, "无法写入剪贴板。") }
+                } else if m["action"] as? String == "pasteMedia" {
+                    do { replyHandler(try NotePaste.originalMedia(from: pasteboard.pasteboardItems ?? [], beside: model.documentURL(path)), nil) }
+                    catch { replyHandler(nil, error.localizedDescription) }
                 } else if m["action"] as? String == "paste" {
                     do { replyHandler(try NotePaste.markdown(from: pasteboard, beside: model.documentURL(path), htmlFallback: m["html"] as? String, plainFallback: m["plain"] as? String), nil) }
                     catch { replyHandler(nil,error.localizedDescription) }
@@ -208,8 +274,8 @@ struct Reader: NSViewRepresentable {
             if m["grid"] as? Bool == true, let cells = pasteboard.string(forType: NotePaste.tableCells) {
                 replyHandler(["cells": cells], nil); return
             }
-            if m["imageOriginals"] as? Bool == true {
-                do { replyHandler(try NotePaste.originalImages(from: pasteboard.pasteboardItems ?? [], beside: note.url), nil) }
+            if m["mediaOriginals"] as? Bool == true {
+                do { replyHandler(try NotePaste.originalMedia(from: pasteboard.pasteboardItems ?? [], beside: note.url), nil) }
                 catch { replyHandler(nil, error.localizedDescription) }
                 return
             }
@@ -242,18 +308,6 @@ struct Reader: NSViewRepresentable {
                 guard let draft = model.inlineNote, m["id"] as? String == draft.id.uuidString else { return }
                 draft.initialCommand = nil
                 draft.initialInsertion = nil
-            case "dropImages":
-                guard data?.editable == true, model.canEditNote(path), let body = m["body"] as? String,
-                      let offset = m["at"] as? Int, let value = m["value"] as? String,
-                      offset >= 0, offset <= (body as NSString).length else { return }
-                model.beginInlineNote(path, offset: offset, mode: .rich)
-                guard let draft = model.inlineNote, draft.path == path, draft.mode == .rich, draft.text == body else { return }
-                let before = (body as NSString).substring(to: offset), after = (body as NSString).substring(from: offset)
-                let prefix = before.isEmpty || before.hasSuffix("\n\n") ? "" : before.hasSuffix("\n") ? "\n" : "\n\n"
-                let suffix = after.isEmpty || after.hasPrefix("\n\n") ? "" : after.hasPrefix("\n") ? "\n" : "\n\n"
-                draft.text = before + prefix + value + suffix + after
-                draft.caret = offset + (prefix + value).utf16.count
-                model.scheduleNoteSave(draft)
             case "imageMenu", "previewImage":
                 if let web = message.webView { handleImageMessage(m, in: web) }
             case "edit":
@@ -343,7 +397,9 @@ extension Workspace {
             if target == "feynman://atlas" { home(); return }
             if target.hasPrefix("feynman://research?") { try followEvidence(href); return }
             if target.hasPrefix("feynman:") {
-                guard let e = snapshot.resolve(String(target.dropFirst(8))) else { throw Failure("关联条目已删除或尚未同步。") }
+                let id = String(target.dropFirst(8))
+                if snapshot.resolve(id) == nil { refresh() }
+                guard let e = snapshot.resolve(id) else { throw Failure("关联条目已删除或尚未同步。") }
                 go(.entry(e.id), fragment: fragment); return
             }
             let isWeb = MaterialLinks.isWeb(href)

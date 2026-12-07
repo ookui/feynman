@@ -32,7 +32,7 @@ struct ProjectDetail: View {
     }
     var overview: some View {
         VStack(spacing: 0) {
-            PageHeading(title: "Project Overview", category: .project) { EmptyView() }
+            PageHeading(title: PageCategory.roadmap.label, category: .roadmap) { EmptyView() }
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
                     overviewButton("Preliminary", .report)
@@ -82,7 +82,7 @@ struct ProjectDetail: View {
                         Text("本项目尚无预研报告。").foregroundStyle(.secondary)
                     }
                     ForEach(m.snapshot.reports.reversed(), id: \.self) { path in
-                        jump(documentLabel(path), "doc.text", .doc(path), color: PageCategory.report.color)
+                        jump(m.snapshot.pageTitle(path), "doc.text", .doc(path), color: PageCategory.report.color)
                     }
                 }
                 .padding(.horizontal, 24)
@@ -136,7 +136,7 @@ struct ProjectDetail: View {
         let body = (try? result.get()) ?? ""
         return VStack(alignment: .leading, spacing: 0) {
             if let entry { entryHeading(entry) }
-            else { PageHeading(title: documentLabel(path), category: PageCategory(document: path)) { documentActions(path, body) } }
+            else { PageHeading(title: m.snapshot.pageTitle(path), category: PageCategory(document: path)) { documentActions(path, body) } }
             if let entry, p.info.stock != nil {
                 if entry.kind == .questions && !m.showEntryRelations { Divider(); CruxSummaryBar(m: m, question: entry).id(entry.id) }
                 if entry.kind == .events { EventPanel(m: m, event: entry).id(entry.id) }

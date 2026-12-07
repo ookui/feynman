@@ -876,8 +876,19 @@
       form.onsubmit=e=>{e.preventDefault();const [rows,columns]=inputs.map(i=>i.valueAsNumber);close();selectedAction('table.insert',{rows,columns});};
       chooser.showModal();inputs[0].select();
     }
+    function insertMedia(from, to, markdown) {
+      const newline = eol();
+      const gap = count => newline.repeat(Math.max(0, 2 - count));
+      const before = from ? gap(normalize(text.slice(0, from)).match(/\n*$/)[0].length) : '';
+      const after = to < text.length ? gap(normalize(text.slice(to)).match(/^\n*/)[0].length) : '';
+      const value = before + normalize(markdown).replace(/\n/g,newline) + after;
+      const end = from + value.length;
+      write(from,to,value,{anchor:end,head:end});
+      draw(false);
+    }
     function selectedAction(id,arg) {
       const [from,to]=range(), value=text.slice(from,to);
+      if (id === 'insertMedia') { insertMedia(from,to,arg); return true; }
       if(id==='insertText') {
         const inserted=typeof arg==='object'?String(arg?.text??''):String(arg??'');
         replace(from,to,inserted,clamp(arg?.cursor??inserted.length,0,inserted.length));return true;
@@ -1325,7 +1336,7 @@
         if (e.clientX>=rect.left+viewport.clientLeft+viewport.clientWidth ||
             e.clientY>=rect.top+viewport.clientTop+viewport.clientHeight) return;
       }
-      if (searchWhitespace(e)) e.preventDefault();
+      if (!e.target.closest('video') && searchWhitespace(e)) e.preventDefault();
     });
     on(viewport,'beforeinput',e=>{
       if (e.inputType==='historyUndo'||e.inputType==='historyRedo') {
@@ -1370,6 +1381,7 @@
     }
     on(viewport,'keyup',e=>{if(e.key.startsWith('Arrow')) narrowSelectionField(e);});
     on(viewport,'click',e=>{
+      if (e.target.closest('video')) return;
       if (e.target===field) {narrowSelectionField(e);return;}
       if(!source && !composing && e.button===0 && e.target.closest('.sima-end-entry')) {
         e.preventDefault();
@@ -1522,12 +1534,7 @@
       url.searchParams.set('preview','png');
       img.src = url.href;
     },{capture:true});
-    function imageFiles(transfer) {
-      const files = Array.from(transfer?.files || []);
-      return files.filter(file => file.type.startsWith('image/') ||
-        /\.(?:png|apng|jpe?g|jfif|jp2|jxl|gif|webp|avif|hei[cf]|tiff?|bmp|ico|svg)$/i.test(file.name));
-    }
-    async function insertImages(files, a, b, {preview, separateParagraph, readOriginals} = {}) {
+    async function insertFiles(files, a, b, {preview, separateParagraph, readOriginals} = {}) {
       const anchor = {a,b}, links = [];
       pendingAssets.add(anchor);
       let failure;
@@ -1536,20 +1543,23 @@
         if (originals) links.push(originals);
         else for (const file of files) {
           if (destroyed) break;
-          const path = await options.onAsset(file);
-          const label = (file.name || '截图').replace(/[\r\n]+/g,' ').replace(/[\\\[\]]/g,'\\$&');
-          if (path) links.push('![' + label + '](' + path + ')');
+          const markdown = await options.onAsset(file);
+          if (markdown) links.push(markdown);
         }
       } catch (error) { failure = error; }
       finally { pendingAssets.delete(anchor); }
       if (!destroyed && links.length) {
-        const trailing = separateParagraph && anchor.a ? normalize(text.slice(0,anchor.a)).match(/\n*$/)[0].length : 2;
-        const value = eol().repeat(Math.max(0,2-trailing)) + links.join(eol());
-        if (preview && !source) {
-          const end = anchor.a + value.length;
-          write(anchor.a,anchor.b,value,{anchor:end,head:end});
-          draw(false);
-        } else replace(anchor.a,anchor.b,value);
+        if (links.some(link => link.includes('<video controls playsinline src='))) {
+          insertMedia(anchor.a, anchor.b, links.join(eol().repeat(2)));
+        } else {
+          const trailing = separateParagraph && anchor.a ? normalize(text.slice(0,anchor.a)).match(/\n*$/)[0].length : 2;
+          const value = eol().repeat(Math.max(0,2-trailing)) + links.join(eol());
+          if (preview && !source) {
+            const end = anchor.a + value.length;
+            write(anchor.a,anchor.b,value,{anchor:end,head:end});
+            draw(false);
+          } else replace(anchor.a,anchor.b,value);
+        }
       }
       if (failure) (options.onError || window.alert)(String(failure.message || failure));
     }
@@ -1610,20 +1620,20 @@
     });
     on(viewport,'drop',e=>{
       if (!options.onAsset || e.target.closest('.sima-references,dialog')) return;
-      const files = imageFiles(e.dataTransfer);
+      const files = Array.from(e.dataTransfer?.files || []);
       if (!files.length) return;
       e.preventDefault();
       e.stopPropagation();
       const at = dropOffset(e.clientX, e.clientY);
-      void insertImages(files,at,at,{preview:true, separateParagraph:!!e.target.closest('.sima-end-entry')});
+      void insertFiles(files,at,at,{preview:true, separateParagraph:!!e.target.closest('.sima-end-entry')});
     },{capture:true});
     on(viewport,'paste',e=>{
       if (composing || e.defaultPrevented || e.target === imageCaption || !options.onAsset) return;
-      const files = imageFiles(e.clipboardData);
+      const files = Array.from(e.clipboardData?.files || []);
       if (!files.length) return;
       e.preventDefault();
       readSelection();
-      void insertImages(files,...range(),{readOriginals:e.isTrusted ? options.onPasteImages : null});
+      void insertFiles(files,...range(),{readOriginals:e.isTrusted ? options.onPasteMedia : null});
     },{capture:true});
     // Keep native character/word selection within a field. Across blocks WebKit
     // gives the textarea and the article separate selections, so track the two
@@ -1638,7 +1648,7 @@
       clearTextDrag();
       consumeDragClick = false;
       if (source || composing || !TextSelectionGesture.plainPress(e) ||
-          !e.target.closest('.sima-block') || e.target.closest('button,input,a,.sima-table-block,.sima-sized-image,dialog')) return;
+          !e.target.closest('.sima-block') || e.target.closest('video,button,input,a,.sima-table-block,.sima-sized-image,dialog')) return;
       const start = textEndpoint(e.clientX,e.clientY);
       if (start && active?.type==='selection') window.CSS?.highlights?.delete('sima-selection');
       if (start) textDrag = {start, field:e.target === field, gesture:new TextSelectionGesture(e)};

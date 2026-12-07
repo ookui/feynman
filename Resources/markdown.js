@@ -19,8 +19,8 @@ function render(data) {
   editor?.destroy(); session=data;lastBody=data.body;
   editor=SimaEditor.create(host,{text:data.body,path:data.file,
     writeTableClipboard:(text,whole)=>webkit.messageHandlers.tableCopy.postMessage({id:data.editID,text,whole}),
-    onPasteImages:()=>webkit.messageHandlers.notePaste.postMessage({id:data.editID, imageOriginals:true}),
-    onAsset:async file=>(await importImage(file,data.file)).path,
+    onPasteMedia:()=>webkit.messageHandlers.notePaste.postMessage({id:data.editID, mediaOriginals:true}),
+    onAsset:async file=>(await importMedia(file,data.file)).markdown,
     onError:message=>send({action:'error',message}),
     onLink:href=>send({action:'link',href}),
     onImageMenu(point, image, items, native, range) {
@@ -41,7 +41,7 @@ function render(data) {
     editor.selectImageAt(data.editOffset || 0, data.viewportY);
   } else {
     editor.locate(data.editOffset || 0, data.selectionLength || 0, data.viewportY);
-    if (data.initialInsertion) editor.action('insertText', data.initialInsertion);
+    if (data.initialInsertion) editor.action(data.initialCommand === 'insertMedia' ? 'insertMedia' : 'insertText', data.initialInsertion);
     else if (data.initialCommand) performEditorCommand(data.initialCommand);
   }
   if (data.initialInsertion || data.initialCommand) send({action:"didStartRich"});
@@ -66,7 +66,7 @@ async function pasteNote(event) {
       if (start && !original.slice(0,start).endsWith('\n\n')) text = '\n\n' + text;
       if (end < original.length && !original.slice(end).startsWith('\n\n')) text += '\n\n';
     }
-    active.action('insertText', text);
+    active.action(text.includes('<video controls playsinline src=') ? 'insertMedia' : 'insertText', text);
   } catch (err) { if (active === editor) send({action:'error', message:err.message}); }
 }
 host.addEventListener('paste', pasteNote);
@@ -89,35 +89,12 @@ function performEditorCommand(id) {
   return editor.action(id);
 }
 
-// The rich editor may transfer a dragged selection into a textarea on mouseup.
-const highlightTools=document.createElement('div');
-highlightTools.className='highlight-tools';
-highlightTools.hidden=true;
-document.body.append(highlightTools);
-ManualHighlight.addButtons(highlightTools,command=>{
-  highlightTools.hidden=true;
-  performEditorCommand(command);
-});
-document.addEventListener('mouseup',event=>{
-  if (!host.contains(event.target) || !session?.editable || event.button!==0) return;
-  const {clientX,clientY}=event;
-  queueMicrotask(()=>{
-    const selection=editor.getState().selection;
-    if (selection.anchor===selection.head || document.querySelector('dialog[open]')) return;
-    highlightTools.hidden=false;
-    const box=highlightTools.getBoundingClientRect();
-    highlightTools.style.left=Math.max(4,Math.min(clientX,innerWidth-box.width-5))+'px';
-    highlightTools.style.top=Math.max(4,Math.min(clientY+8,innerHeight-box.height-5))+'px';
-  });
-});
-for (const type of ['mousedown','keydown','input','scroll']) document.addEventListener(type,event=>{
-  if (!highlightTools.contains(event.target)) highlightTools.hidden=true;
-},true);
-
-function dropPageLink(file, link, x, y) {
+async function dropPageLink(file, link, x, y) {
   if (session?.file !== file || !session.editable || document.querySelector('dialog[open]')) return false;
-  const at = editor.dropOffset(x,y);
+  const active=editor, before=active.getText(), at=active.dropOffset(x,y);
+  const markdown=await insertionForPageLink(file,link);
+  if (active!==editor || active.getText()!==before) return false;
   editor.locate(at,0,y);
-  editor.action('insertText', markdownPageLink(link));
+  editor.action(markdown.startsWith('<video ') ? 'insertMedia' : 'insertText', markdown);
   return true;
 }

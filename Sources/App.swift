@@ -524,7 +524,7 @@ struct Sidebar: View {
         }.font(.system(size:13)).onChange(of:m.search) { collapsedResults.removeAll(); rowLimits.removeAll() }
     }
     @ViewBuilder private var outline: some View {
-        row("Project Overview",.project,.overview)
+        row(PageCategory.roadmap.label,.roadmap,.overview)
         HStack(spacing: 2) {
             Button { if let report = m.snapshot.reports.last { m.go(.doc(report)) } else { m.go(.preliminary) } } label: {
                 HStack {
@@ -537,7 +537,7 @@ struct Sidebar: View {
                 .pageLinkDrag(m.pageLink("Preliminary", m.snapshot.reports.last.map(Place.doc) ?? .preliminary))
             SidebarDisclosure(expanded: m.expanded.contains("reports"), title: "Preliminary") { toggle("reports") }
         }
-        if m.expanded.contains("reports") { ForEach(m.snapshot.reports,id:\.self) { r in row(documentLabel(r),nil,.doc(r), hover: .report).padding(.leading,40) } }
+        if m.expanded.contains("reports") { ForEach(m.snapshot.reports,id:\.self) { r in row(m.snapshot.pageTitle(r),nil,.doc(r), hover: .report).padding(.leading,40) } }
         ForEach(Kind.allCases) { k in
             let entries = m.snapshot.entries.filter { $0.kind == k }
             HStack(spacing:3) {

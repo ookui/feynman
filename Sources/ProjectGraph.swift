@@ -51,7 +51,7 @@ struct ProjectGraphData: Codable, Equatable {
         let documents = Set(snapshot.indexedDocuments)
         rows += documents.sorted().compactMap { path in
             let category: PageCategory = snapshot.documents.contains(path) ? .documents : PageCategory(document: path)
-            return visible(category) ? Node(path: path, title: documentLabel(path), color: category.cssColor) : nil
+            return visible(category) ? Node(path: path, title: snapshot.pageTitle(path), color: category.cssColor) : nil
         }
         if visible(.images) {
             let images = embedded.union(snapshot.unlistedMaterials.filter(isImage))

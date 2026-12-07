@@ -17,7 +17,7 @@ import WebKit
         vector.setData(bytes, forType: NotePaste.svgType)
         text.setString(source.path, forType: .string)
         let note = folder.appendingPathComponent("note.md")
-        let result = try NotePaste.originalImages(from: [file, vector, text], beside: note) ?? ""
+        let result = try NotePaste.originalMedia(from: [file, vector, text], beside: note) ?? ""
         let links = result.components(separatedBy: "\n")
         guard links.count == 2, links[0].hasPrefix("![价值 链.SVG](assets/"),
               links[1].hasPrefix("![图片.svg](assets/") else { throw Failure("SVG 文件或矢量剪贴板识别失败") }
@@ -120,6 +120,153 @@ import WebKit
         func run(_ script: String) async throws {
             guard let web = model.readerWeb else { throw Failure("阅读器未就绪") }
             _ = try await web.evaluateJavaScript(script + ";true")
+        }
+        if let attachment = ProcessInfo.processInfo.environment["FEYNMAN_TEST_LPP"] {
+            // Exercise the same reference-page route used by the sidebar, using a temporary project.
+            let id = try Files.registerFile(URL(fileURLWithPath: attachment), mode: .copy, ownerID: nil, in: project.url)
+            model.refresh()
+            model.go(.entry(id))
+            func attachmentWeb(in view: NSView?) -> WKWebView? {
+                if let web = view as? WKWebView, web.navigationDelegate is HTMLAttachmentView.Coordinator { return web }
+                return view?.subviews.lazy.compactMap { attachmentWeb(in: $0) }.first
+            }
+            var attachmentView: WKWebView?
+            for _ in 0..<150 {
+                if let web = attachmentWeb(in: window.contentView),
+                   (try? await web.evaluateJavaScript("!!document.querySelector('#scene ellipse')") as? Bool) == true {
+                    attachmentView = web
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(60))
+            }
+            guard let web = attachmentView else { throw Failure("HTML 附件未绘制首帧") }
+            let passed = try await web.callAsyncJavaScript("""
+                const play = document.querySelector('#play'), seek = document.querySelector('#seek'), scene = document.querySelector('#scene');
+                // A locked or occluded desktop suspends WebKit's display clock. In that case
+                // feed the page the same ordered frame callbacks without changing the attachment.
+                const hidden = document.hidden;
+                let frame, ticket = 0;
+                if (hidden) {
+                    window.requestAnimationFrame = callback => { frame = callback; return ++ticket };
+                    window.cancelAnimationFrame = id => { if (id === ticket) frame = null };
+                }
+                const advance = now => { const callback = frame; frame = null; callback?.(now) };
+                const start = scene.innerHTML;
+                play.click();
+                if (hidden) { advance(0); advance(100); advance(200) }
+                else await new Promise(resolve => setTimeout(resolve, 500));
+                if (+seek.value === 0 || start === scene.innerHTML) return 'play';
+                play.click();
+                const paused = scene.innerHTML;
+                if (hidden) advance(300);
+                else await new Promise(resolve => setTimeout(resolve, 200));
+                if (paused !== scene.innerHTML) return 'pause';
+                seek.value = '900';
+                seek.dispatchEvent(new Event('input'));
+                if (scene.innerHTML === paused || document.querySelector('#count').textContent !== '5 / 5') return 'seek';
+                return hidden ? 'PASS controlled frames' : 'PASS display clock';
+                """, arguments: [:], in: nil, contentWorld: .page)
+            guard let result = passed as? String, result.hasPrefix("PASS ") else { throw Failure("HTML 附件 " + String(describing: passed)) }
+            print(result + " LPP 附件首帧、播放、暂停、进度跳转")
+            model.go(.doc(path))
+            try await wait("!!state?.editable")
+            guard let note = model.readerWeb as? NoteWebView else { throw Failure("缺少正文视图") }
+            try await run("""
+                const testRange=document.createRange();testRange.selectNodeContents(article.querySelector('p'));
+                getSelection().removeAllRanges();getSelection().addRange(testRange);
+                document.dispatchEvent(new Event('selectionchange'))
+                """)
+            try await wait("!Array.from(bar.querySelectorAll('button')).some(b=>['高亮','颜色…'].includes(b.textContent))")
+            let menu = NSMenu()
+            menu.addItem(withTitle: "Copy", action: NSSelectorFromString("copy:"), keyEquivalent: "")
+            let press = NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                           windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            note.willOpenMenu(menu, with: press)
+            guard let color = menu.item(withTitle: "颜色…"), let action = color.action,
+                  menu.item(withTitle: "高亮") != nil, NSApp.sendAction(action, to: color.target, from: color) else {
+                throw Failure("选区右键菜单缺少高亮命令")
+            }
+            try await wait("!!document.querySelector('.highlight-picker[open]')")
+            try await run("document.querySelector('.highlight-picker [data-hl=org]').click()")
+            try await wait("!!article.querySelector('mark[data-hl=org]')")
+            print("PASS 左键划选、原生右键菜单选色与应用到原选区")
+            return
+        }
+        if let fixture = ProcessInfo.processInfo.environment["FEYNMAN_TEST_VIDEO"] {
+            let movie = URL(fileURLWithPath: fixture)
+            let bytes = try Data(contentsOf: movie)
+            let report = try Files.child(project.url, path)
+            for (raw, title) in [("---\ntitle: 正式报告\n---\n# 摘要", "正式报告"),
+                                 ("示例\n\n```md\n# 示例中的标题\n```\n\n# 行业深研", "行业深研"),
+                                 ("行业分析\n========", "行业分析"), ("尚无标题。", "base-v1")] {
+                try Files.save(report, raw, expected: try Files.contents(report))
+                guard try Files.scan(project.url).pageTitle(path) == title else { throw Failure("报告标题解析失败") }
+            }
+            try Files.save(report, content, expected: try Files.contents(report))
+            print("PASS 报告标题、代码块排除、标题回退")
+            try await wait("typeof article !== 'undefined' && !!state?.editable")
+            guard let web = model.readerWeb, let bridge = web.navigationDelegate as? Reader.Bridge else { throw Failure("缺少阅读器") }
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            bridge.pasteboard = board
+            let item = NSPasteboardItem()
+            item.setString(movie.absoluteString, forType: .fileURL)
+            guard board.writeObjects([item]) else { throw Failure("测试剪贴板写入失败") }
+            try await run("article.querySelector('li').click()")
+            try await wait("typeof editor !== 'undefined' && !!editor")
+            try await run("editor.locate(editor.getText().length)")
+            let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: "v", charactersIgnoringModifiers: "v", isARepeat: false, keyCode: 9)!
+            web.keyDown(with: key)
+            try await wait("editor.getText().includes('<video controls') && document.querySelector('video')?.readyState >= 1")
+            try await run("window.v = document.querySelector('video'); v.currentTime = v.duration / 2")
+            try await wait("v.videoWidth > 0 && !v.seeking && v.currentTime > 0")
+            try await run("v.muted = true; v.play().catch(e => window.playError = String(e))")
+            try await wait("!v.paused && v.currentTime > v.duration / 2")
+            try await run("v.pause()")
+            guard model.finishInlineNote() else { throw Failure("视频粘贴保存失败") }
+            try await wait("typeof article !== 'undefined' && article.querySelector('video')?.readyState >= 1")
+            let script = """
+              const data = Uint8Array.from(atob(payload), c => c.charCodeAt(0));
+              const transfer = new DataTransfer();
+              transfer.items.add(new File([data], name, {type: mime}));
+              article.dispatchEvent(new DragEvent('drop', {bubbles:true, cancelable:true, dataTransfer:transfer}));
+              return true;
+            """
+            let _: Any? = try await web.callAsyncJavaScript(script, arguments:["payload": bytes.base64EncodedString(),
+                "name":movie.lastPathComponent, "mime":NoteVideo.mime(movie.pathExtension)!], in:nil,contentWorld:.page)
+            try await wait("typeof editor !== 'undefined' && document.querySelectorAll('video').length === 2")
+            guard model.finishInlineNote() else { throw Failure("视频拖入保存失败") }
+            try await wait("typeof article !== 'undefined' && [...article.querySelectorAll('video')].filter(v => v.readyState >= 1 && v.videoWidth > 0).length === 2")
+            let videoReference = model.snapshot.entries.filter { $0.kind == .references && $0.title == movie.lastPathComponent }
+            guard videoReference.count == 1, let ref = videoReference.first, let key = ref.assets.first,
+                  key.hasPrefix("project:references/files/"), model.snapshot.citations[ref.id]?.contains(path) == true,
+                  try Data(contentsOf: model.assetURL(key)) == bytes else { throw Failure("视频副本或页面关联错误") }
+            let memo = try Files.child(project.url, "memo.md")
+            let again = try PageAttachment.insert(movie, name: movie.lastPathComponent, beside: memo)
+            let playerOnly = again.components(separatedBy: "\n\n")[0]
+            try Files.save(memo, playerOnly, expected: try Files.contents(memo))
+            let second = try Files.scan(project.url)
+            guard second.citations[ref.id]?.isSuperset(of: [path, "memo.md"]) == true else { throw Failure("两个页面引用同一视频失败") }
+            try Files.save(memo, "", expected: playerOnly)
+            guard try Files.scan(project.url).citations[ref.id]?.contains("memo.md") == false else { throw Failure("已删除的页面引用仍存在") }
+
+            let name = "成本 [一] 100% #.txt"
+            let _: Any? = try await web.callAsyncJavaScript(script, arguments:["payload":Data("甲".utf8).base64EncodedString(),
+                "name":name, "mime":"text/plain"], in:nil,contentWorld:.page)
+            try await wait("typeof editor !== 'undefined' && editor.getText().includes('.txt](')")
+            guard model.finishInlineNote() else { throw Failure("附件未保存") }
+            guard let doc = model.snapshot.entries.first(where: { $0.title == name }), let asset = doc.assets.first,
+                  model.snapshot.citations[doc.id]?.contains(path) == true,
+                  try Data(contentsOf: model.assetURL(asset)) == Data("甲".utf8) else { throw Failure("普通附件或反向引用错误") }
+            let other = directory.appendingPathComponent(name)
+            try Data("乙".utf8).write(to: other)
+            let otherLink = try PageAttachment.insert(other, name: name, beside: memo)
+            guard !otherLink.contains(doc.id), try Files.scan(project.url).entries.filter({ $0.title == name }).count == 2
+            else { throw Failure("同名不同内容被覆盖") }
+            print("PASS 视频粘贴与拖放、播放、References 去重、双页反链、删除引用、普通文件和同名不同内容")
+            return
         }
         try await wait("document.querySelector('mark[role=button]')?.textContent==='原文引文'")
         try await wait("document.querySelector('.sima-tex svg') != null")

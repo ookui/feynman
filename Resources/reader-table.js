@@ -238,6 +238,8 @@ function openTableBlock(original, span, offset, cell) {
 document.addEventListener('contextmenu', event => {
   const block=event.target.closest('.note-table-scroll'), td=event.target.closest('th,td');
   if (!block || !td || !tableSources.has(block) || state?.editable===false) return;
+  const selection=getSelection();
+  if (!selection.isCollapsed && selection.containsNode(td,true)) return;
   event.preventDefault();
   const cell={row:td.parentElement.rowIndex,column:td.cellIndex,menu:{x:event.clientX,y:event.clientY}};
   requestBlock(sourceBlocks.get(block).start,null,cell);

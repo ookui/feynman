@@ -7,6 +7,14 @@ function markdownPageLink(link, selectedText = '') {
   return '[' + title + '](<' + href + '>)';
 }
 
+async function insertionForPageLink(file, link, selectedText = '') {
+  if (/^(?:project|library|lakehouse):/i.test(link.href) && !link.href.includes('#')) {
+    const markdown = await webkit.messageHandlers.attachmentLink.postMessage({file, href:link.href, label:selectedText});
+    if (markdown) return markdown;
+  }
+  return markdownPageLink(link,selectedText);
+}
+
 function typedLink(value) {
   const text = value.trim();
   if (/^(https?:\/\/|www\.)/i.test(text)) {
@@ -76,13 +84,19 @@ function choosePageLink(active, id) {
       !choices.length ? '没有匹配的页面或文件' : matches.length > 60 ? '显示前 60 项，可继续输入缩小范围' : '';
     select(Math.max(0, choices.findIndex(item => item.href === previous)));
   }
-  function submit() {
+  async function submit() {
     const link = choices[index];
     if (!current() || !link) return;
+    if (insert.disabled) return;
+    insert.disabled = true;
+    let markdown;
+    try { markdown = await insertionForPageLink(session.file,link,selectedText); }
+    catch (error) { if (current()) { status.textContent=error.message; insert.disabled=false; } return; }
+    if (!current()) return;
     dialog.close();
     if (active.getText() !== original) { send({action:'error', message:'正文已更新，请重新选择插入位置。'}); return; }
     active.locate(start, length);
-    active.action('insertText', markdownPageLink(link, selectedText));
+    active.action(markdown.startsWith('<video ') ? 'insertMedia' : 'insertText', markdown);
   }
   dialog.querySelector('form').onsubmit = e => { e.preventDefault(); submit(); };
   dialog.querySelector('[type=button]').onclick = () => dialog.close();

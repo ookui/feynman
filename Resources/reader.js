@@ -147,7 +147,6 @@ for (const [kind, label] of Object.entries({concepts:'概念', entities:'实体'
   button.onclick = () => { if (draft) send({action:'extract',kind,anchor:draft}); bar.hidden = true; };
   bar.append(button);
 }
-ManualHighlight.addButtons(bar,command=>performEditorCommand(command));
 const sourceBlocks = new WeakMap();
 let documentLinks;
 function cleanHTML(markdown) { return sanitize(marked.parse(markdown), file); }
@@ -364,26 +363,19 @@ function paint(data, keepScroll = false) {
 }
 document.addEventListener('selectionchange', () => {
   const selection=getSelection();
-  if (!state) { bar.hidden=true; return; }
-  const field=activeBlock?.field;
-  let rect,editable;
-  if (field && field===document.activeElement) {
-    if (field.selectionStart===field.selectionEnd) { bar.hidden=true; return; }
-    draft=null;
-    editable=state.editable;
-    rect=field.getBoundingClientRect();
-  } else {
-    if (!selection.rangeCount || selection.isCollapsed) { bar.hidden=true; return; }
-    const range=selection.getRangeAt(0);
-    draft=state.extract ? makeDraft(positionForRange(range),'selection') : null;
-    editable=state.editable && article.contains(range.commonAncestorContainer) &&
-      ![...article.querySelectorAll('details')].some(details=>range.intersectsNode(details));
-    rect=range.getBoundingClientRect();
-  }
-  if (!draft && !editable) { bar.hidden=true; return; }
+  draft=null;
+  bar.hidden=true;
+  if (!state?.extract || activeBlock?.field===document.activeElement ||
+      selection.isCollapsed || !selection.rangeCount) return;
+  const range=selection.getRangeAt(0);
+  if (!article.contains(range.commonAncestorContainer)) return;
+  draft=makeDraft(positionForRange(range),'selection');
+  if (!draft) return;
+  const rect=range.getBoundingClientRect();
   for (const button of bar.querySelectorAll('button')) {
-    button.hidden = button.dataset.kind ? !draft || (Array.isArray(state.kinds) && !state.kinds.includes(button.dataset.kind)) : !editable;
+    button.hidden=Array.isArray(state.kinds) && !state.kinds.includes(button.dataset.kind);
   }
+  if (!bar.querySelector('button:not([hidden])')) return;
   bar.hidden=false;
   const box=bar.getBoundingClientRect();
   bar.style.left=Math.max(4,Math.min(rect.left,innerWidth-box.width-5))+'px';
@@ -576,7 +568,12 @@ function openBlockAt(offset, targetY = null, target = null) {
   field.onblur = () => setTimeout(() => {
     if (!pointerDown && activeBlock === edit && !editorHasFocus(edit)) closeBlock();
   },0);
-  field.onkeydown = event => handleBlockKey(event, edit);
+  field.onkeydown = event => {
+    if (event.metaKey && !event.shiftKey && !event.altKey && !event.isComposing && event.key.toLowerCase() === 'v') {
+      event.preventDefault();
+      pasteIntoBlock(edit, '');
+    } else handleBlockKey(event, edit);
+  };
   field.onpaste = event => {
     if (!event.isTrusted || event.defaultPrevented) return;
     event.preventDefault();
@@ -596,6 +593,11 @@ async function pasteIntoBlock(edit, fallback, html) {
     if (edit.grid && Object.keys(rect).some(key => edit.grid.getSelection()[key] !== rect[key])) return;
     if (edit.grid && typeof result?.cells === 'string') { edit.grid.pasteCells(result.cells); return; }
     let text = result ?? fallback;
+    if (!edit.grid && text.includes('<video controls playsinline src=')) {
+      flushField(edit);
+      send({action:'rich', command:'insertMedia', body:paragraphBody(edit), start:fieldStart(edit)+start, length:end-start, insertion:text});
+      return;
+    }
     const tokens = text.includes('|') && text.includes('\n')
       ? marked.lexer(text).filter(token => token.type !== 'space') : [];
     if (edit.grid) {
@@ -823,7 +825,7 @@ article.addEventListener('pointerleave', () => {
   activeBlock?.leadingLines?.remove();
 });
 article.addEventListener('click', event => {
-  if (event.target.closest('.editing-block')) return;
+  if (event.target.closest('.editing-block,video')) return;
   const link = event.target.closest('a');
   if (link) {
     event.preventDefault();

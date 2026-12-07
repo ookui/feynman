@@ -84,7 +84,7 @@ function performEditorCommand(command) {
   if (highlighting && !length) { tell('请先选中要高亮的文字。'); return; }
   send({action:'rich',command,start,length});
 }
-function dropPageLink(path, link, x, y) {
+async function dropPageLink(path, link, x, y) {
   if (file !== path || !state?.editable) return false;
   const edit = activeBlock, body = edit ? paragraphBody(edit) : state.body;
   const field = edit?.field;
@@ -100,23 +100,45 @@ function dropPageLink(path, link, x, y) {
       ? sourcePoint(point.startContainer,point.startOffset) : y < article.getBoundingClientRect().top ? 0 : state.body.length;
     if (edit && at >= edit.end) at += blockValue(edit).length - (edit.end - edit.start);
   }
+  const markdown=await insertionForPageLink(path,link);
+  if (file!==path || edit!==activeBlock || body!==(edit ? paragraphBody(edit) : state.body)) return false;
   if (edit) flushField(edit);
-  send({action:'rich', start:Math.min(body.length, at), body, insertion:markdownPageLink(link), viewportY:y});
+  send({action:'rich', start:Math.min(body.length, at), body, insertion:markdown, command:markdown.startsWith('<video ') ? 'insertMedia' : undefined, viewportY:y});
   return true;
 }
 document.addEventListener('dragover',e=>{if(state?.editable && e.dataTransfer.types.includes('Files'))e.preventDefault();});
 document.addEventListener('drop',async e=>{
   if(!state?.editable)return;
-  const images=Array.from(e.dataTransfer.files).filter(f=>f.type.startsWith('image/')||/\.(svg|heic|heif|jxl|tiff?)$/i.test(f.name));
-  if(!images.length)return;
+  const files=Array.from(e.dataTransfer.files);
+  if(!files.length)return;
   e.preventDefault();
   const path=file, body=activeBlock ? paragraphBody(activeBlock) : state.body;
   const point=document.caretRangeFromPoint(e.clientX,e.clientY);
   const at=activeBlock?.field===e.target ? blockCaret(activeBlock) : point && article.contains(point.startContainer) ? sourcePoint(point.startContainer,point.startOffset) : body.length;
   try{
-    const links=[];for(const img of images)links.push((await importImage(img,path)).markdown);
-    if(file===path)send({action:'dropImages',body,at,value:links.join('\n\n')});
+    const links=[];for(const item of files)links.push((await importMedia(item,path)).markdown);
+    if(file===path)send({action:'rich',body,start:at,command:'insertMedia',insertion:links.join('\n\n')});
   }catch(err){tell(err.message);}
+});
+
+// A Finder file paste on a reading page has no native textarea to receive it.
+async function pasteAtReadingPosition(event) {
+  if (!event.isTrusted || event.defaultPrevented || !state?.editable || activeBlock || !getSelection().isCollapsed ||
+      event.target.closest('input,textarea,button,video,dialog,select')) return;
+  const path = file, body = state.body, selection = getSelection();
+  const at = selection.anchorNode && article.contains(selection.anchorNode) && selection.anchorNode !== article
+    ? sourcePoint(selection.anchorNode, selection.anchorOffset) : body.length;
+  event.preventDefault();
+  try {
+    const value = await webkit.messageHandlers.selectionClipboard.postMessage({file:path, body, action:'pasteMedia'});
+    if (file === path && state.body === body && !activeBlock && value) {
+      send({action:'rich', body, start:at, insertion:value, command:'insertMedia'});
+    }
+  } catch (error) { tell(error.message); }
+}
+document.addEventListener('paste', pasteAtReadingPosition);
+document.addEventListener('keydown', event => {
+  if (event.metaKey && !event.shiftKey && !event.altKey && !event.isComposing && event.key.toLowerCase() === 'v') pasteAtReadingPosition(event);
 });
 
 function revealSearchHit(hit) {

@@ -29,7 +29,7 @@ struct OverviewShortcutSetting: View {
     @State private var draft = ""
     var body: some View {
         HStack {
-            Text("Project Overview 快捷键")
+            Text("Roadmap 快捷键")
             TextField("Cmd+G", text: $draft).frame(width: 130)
             Button("应用") { saved = draft }.disabled(OverviewShortcut(draft) == nil || draft == saved)
             Button("恢复默认") { saved = "Cmd+G"; draft = saved }
@@ -101,7 +101,7 @@ struct MarkdownCommands: Commands {
             item("Align Column Right","table.alignRight")
         }
         CommandGroup(after: .sidebar) {
-            Button { model.go(.overview) } label: { Text(model.project?.info.stock == nil ? "Project Overview" : "Company Home") }
+            Button { model.go(.overview) } label: { Text(model.project?.info.stock == nil ? "Roadmap" : "Company Home") }
                 .keyboardShortcut(OverviewShortcut(overviewKey).map { KeyboardShortcut($0.key, modifiers: $0.modifiers) })
                 .disabled(model.project == nil || model.dialog != nil)
         }

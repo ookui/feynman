@@ -93,7 +93,7 @@ extension Workspace {
         guard let project else { return [] }
         var pages: [PageLink] = []
         func add(_ title: String, _ place: Place) { pages.append(.page(title, place, in: project)) }
-        add(isCompany ? PageCategory.compass.label : "Project Overview", .overview)
+        add(isCompany ? PageCategory.compass.label : PageCategory.roadmap.label, .overview)
         if isCompany {
             for page in CompanyPage.allCases { add(page.category.label, .company(page)) }
         } else { add("Preliminary", .preliminary) }
@@ -103,7 +103,7 @@ extension Workspace {
             pages.append(PageLink(title: entry.title, href: "feynman:" + entry.id, detail: entry.kind.englishLabel + " · " + entry.path))
         }
         for path in Set(snapshot.indexedDocuments).sorted() {
-            add(searchIndex.itemsByKey["doc:" + path]?.title ?? documentLabel(path), .doc(path))
+            add(searchIndex.itemsByKey["doc:" + path]?.title ?? snapshot.pageTitle(path), .doc(path))
         }
         pages += snapshot.unlistedMaterials.map { .material($0) }
         return pages

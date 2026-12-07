@@ -669,7 +669,7 @@ enum Dialog: Identifiable {
                 return
             }
             let source = path.hasPrefix("library:") || path.hasPrefix("lakehouse:") ? path : "project:" + path
-            if MHTMLPreview.supports(url), snapshot.unlistedMaterials.contains(source) {
+            if (MHTMLPreview.supports(url) || HTMLAttachmentView.supports(url)), snapshot.unlistedMaterials.contains(source) {
                 go(.entry(try registerMaterial(source).id), fragment: fragment)
                 return
             }

@@ -17,9 +17,3 @@ function showDocumentFind(find, clear) {
   bar.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();close();}else if(e.key==='Enter'&&e.shiftKey){e.preventDefault();run(-1);}};
   document.body.append(bar);input.focus();
 }
-async function importImage(file, path) {
-  const encoded = await new Promise((resolve,reject)=>{
-    const r=new FileReader();r.onerror=()=>reject(r.error);r.onload=()=>resolve(r.result.split(',')[1]);r.readAsDataURL(file);
-  });
-  return webkit.messageHandlers.imageImport.postMessage({file:path,name:file.name,mime:file.type,data:encoded});
-}

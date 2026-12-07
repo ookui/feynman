@@ -291,7 +291,7 @@ document.addEventListener('mousedown',event=>{
   paragraphDrag=null;
   if (!TextSelectionGesture.plainPress(event) ||
       activeBlock?.composing || !article.contains(event.target) ||
-      event.target.closest('a,button,input,details,.sima-table-block,mark[role=button]')) return;
+      event.target.closest('video,a,button,input,details,.sima-table-block,mark[role=button]')) return;
   paragraphDrag={edit:activeBlock,gesture:new TextSelectionGesture(event),scroll:scrollY,
     fromField:activeBlock && !activeBlock.grid && event.target===activeBlock.field};
 },true);

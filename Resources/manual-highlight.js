@@ -45,16 +45,6 @@ const ManualHighlight = (() => {
     while (cursor<text.length) { value+=text[cursor++]; positions.push(cursor); }
     return {text:value,offset:n=>positions[n]};
   }
-  function addButtons(toolbar,run) {
-    for (const [label,command] of [['高亮','format.highlight'],['颜色…','format.highlight.choose']]) {
-      const button = document.createElement('button');
-      button.textContent = label;
-      button.title = label==='高亮' ? '高亮所选文字' : '选择或清除高亮颜色';
-      button.onmousedown = e => e.preventDefault();
-      button.onclick = () => run(command);
-      toolbar.append(button);
-    }
-  }
   function choose(apply) {
     if (document.querySelector('dialog[open]')) return;
     const dialog = document.createElement('dialog');
@@ -174,5 +164,5 @@ const ManualHighlight = (() => {
     return {start,end,value};
   }
   if (typeof document!=='undefined') installStyles();
-  return {useColor,valid,openColor,visibleSource,textProjection,addButtons,choose,edit};
+  return {useColor,valid,openColor,visibleSource,textProjection,choose,edit};
 })();

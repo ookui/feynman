@@ -318,7 +318,7 @@ struct ProjectSearchIndex {
             guard let raw = try? Files.contents(Files.child(root, path)) else { continue }
             let doc = Document(raw)
             let label = documentLabel(path)
-            let title = doc.string("title") ?? doc.heading ?? label
+            let title = !snapshot.isStock && path.hasPrefix("reports/") ? (doc.reportTitle ?? label) : (doc.string("title") ?? doc.heading ?? label)
             add(ProjectSearchItem(target: .document(path), title: title, kind: nil),
                 otherTitles: [label, (path as NSString).lastPathComponent], bodies: [IndexedBody(doc.body,path:path)])
         }

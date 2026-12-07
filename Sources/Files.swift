@@ -68,6 +68,33 @@ struct Document {
         }
     }
     func string(_ key: String) -> String? { decode(String.self, fields[key]) ?? fields[key] }
+    var reportTitle: String? {
+        if let title = string("title")?.clean, !title.isEmpty { return title }
+        var fence: (Character, Int)?
+        var previous = ""
+        for line in body.components(separatedBy: "\n") {
+            let trimmed = line.clean
+            if let first = trimmed.first, first == "`" || first == "~" {
+                let count = trimmed.prefix { $0 == first }.count
+                if count >= 3 {
+                    if let open = fence {
+                        if first == open.0 && count >= open.1 && count == trimmed.count { fence = nil }
+                    } else { fence = (first, count) }
+                    previous = ""
+                    continue
+                }
+            }
+            guard fence == nil, !line.hasPrefix("    "), !line.hasPrefix("\t") else { previous = ""; continue }
+            if trimmed.first == "#", trimmed.dropFirst().first?.isWhitespace == true {
+                let title = String(trimmed.dropFirst()).clean
+                    .replacingOccurrences(of: #"\s+#+$"#, with: "", options: .regularExpression)
+                if !title.isEmpty { return title }
+            }
+            if !previous.isEmpty, !trimmed.isEmpty, trimmed.allSatisfy({ $0 == "=" }) { return previous }
+            previous = trimmed
+        }
+        return nil
+    }
     var heading: String? { body.components(separatedBy: "\n").first { $0.hasPrefix("# ") }.map { String($0.dropFirst(2)).clean } }
 }
 
@@ -232,6 +259,8 @@ struct Snapshot {
     private(set) var deletedIDs: Set<String> = []
     private(set) var deletedPaths: Set<String> = []
     private(set) var hierarchy = EntryHierarchy()
+    private(set) var reportTitles: [String: String] = [:]
+    func pageTitle(_ path: String) -> String { reportTitles[path] ?? documentLabel(path) }
     var reports: [String] = []
     var documents: [String] = []
     var issues: [String] = []
@@ -673,6 +702,14 @@ enum MaterialLinks {
         let markdown = try? AttributedString(markdown: body, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
         let images = (markdown?.runs.compactMap { $0.imageURL?.relativeString } ?? []).compactMap { key($0, from: path) }
         var found = (markdown?.runs.compactMap { $0.link?.relativeString } ?? []).compactMap { key($0, from: path) }
+        if body.contains("<video") {
+            let text = body as NSString
+            for match in localVideo.matches(in: body, range: NSRange(location: 0, length: text.length))
+            where match.range(at: 2).location != NSNotFound {
+                if let source = key(text.substring(with: match.range(at: 2)), from: path),
+                   source.hasPrefix("project:references/files/") { found.append(source) }
+            }
+        }
         // Pasted URLs without Markdown link syntax are also usable material.
         if let detector = detector {
             for match in detector.matches(in: body, range: NSRange(body.startIndex..., in: body)) {
@@ -685,6 +722,9 @@ enum MaterialLinks {
         var seen = Set<String>()
         return (found.filter { seen.insert($0).inserted }, images)
     }
+    // Skip Markdown code and comments before extracting the relative URL emitted by the player.
+    private static let localVideo = try! NSRegularExpression(pattern:
+        #"(?ms)^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}\1[\t ]*(?:\n|$)|\z)|`+[^`\n]*`+|<!--.*?-->|^ {0,3}<video controls playsinline src="([^"]+)"></video>"#)
     private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 }
 
@@ -712,8 +752,20 @@ extension Snapshot {
             }
         }
         for path in indexedDocuments {
-            do { if let raw = try Files.contents(Files.child(root, path)) { index(Document(raw).body, path: path) } }
+            do {
+                if let raw = try Files.contents(Files.child(root, path)) {
+                    let document = Document(raw)
+                    if !isStock, path.hasPrefix("reports/") { reportTitles[path] = document.reportTitle }
+                    index(document.body, path: path)
+                }
+            }
             catch { issues.append(path + "：" + error.localizedDescription) }
+        }
+        if isStock, let raw = try Files.contents(Files.child(root, "research.json")), let book = decode(StockBook.self, raw) {
+            if let draft = book.draft, let body = try Files.contents(Files.child(root, draft.path)) {
+                index(body, path: draft.path)
+            }
+            for record in book.history { index(record.body, path: ".history-" + record.id.uuidString + ".md") }
         }
         for (path, keys) in linksByPath {
             for key in keys {
@@ -825,13 +877,21 @@ extension Files {
     }
 
     static func registerFile(_ source: URL, mode: ReferenceFileMode, ownerID: String?, in root: URL) throws -> String {
+        try registerAttachment(source, name: source.lastPathComponent, mode: mode, ownerID: ownerID, reuse: ownerID != nil, in: root).id
+    }
+
+    static func registerAttachment(_ source: URL, name: String, mode: ReferenceFileMode = .copy,
+                                   ownerID: String? = nil, reuse: Bool = true, in root: URL) throws -> (id: String, asset: String) {
+        guard !name.isEmpty, name == (name as NSString).lastPathComponent,
+              name != ".", name != "..", !name.contains("\0") else { throw Failure("附件文件名无效。") }
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let file = source.resolvingSymlinksInPath().standardizedFileURL
         guard source.isFileURL, try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
             throw Failure("请选择一个可读取的文件。")
         }
-        var item = Entry(kind: .references, title: source.lastPathComponent)
+        var item = Entry(kind: .references, title: name)
+        var registeredAsset = ""
         try locked(root) {
             let snapshot = try scan(root)
             let owner = ownerID.flatMap(snapshot.resolve)
@@ -847,16 +907,29 @@ extension Files {
                 existing = snapshot.reference(for: asset, from: owner?.path ?? "")
             case .copy:
                 // Reuse the registered project copy when linking the same file from another entry.
-                existing = owner == nil ? nil : snapshot.entries.first { ref in
+                var matchedKey: String?
+                existing = !reuse ? nil : snapshot.entries.first { ref in
                     ref.kind == .references && ref.assets.contains { key in
                         guard key.hasPrefix("project:references/files/"),
                               let copy = try? child(root, String(key.dropFirst(8))) else { return false }
-                        return file.path == copy.path || (materialLabel(key) == source.lastPathComponent &&
-                            fm.contentsEqual(atPath: file.path, andPath: copy.path))
+                        if file.path == copy.path || (materialLabel(key) == name && fm.contentsEqual(atPath: file.path, andPath: copy.path)) {
+                            matchedKey = key
+                            return true
+                        }
+                        return false
                     }
                 }
-                asset = "project:references/files/" + UUID().uuidString + "-" + source.lastPathComponent
+                let folder = try child(root, "references/files")
+                if let matchedKey {
+                    asset = matchedKey
+                } else if reuse && file.deletingLastPathComponent().path == folder.path {
+                    asset = "project:references/files/" + file.lastPathComponent
+                    item.title = materialLabel(asset)
+                } else {
+                    asset = "project:references/files/" + UUID().uuidString + "-" + name
+                }
             }
+            registeredAsset = asset
             if let existing {
                 item = existing
                 if var owner, owner.id != item.id, !snapshot.related(to: owner).contains(where: { $0.id == item.id }) {
@@ -871,10 +944,11 @@ extension Files {
             if case .copy = mode {
                 let destination = try child(root, String(asset.dropFirst(8)))
                 try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try withAttachmentCopy(file, to: destination, register: saveReference)
+                if destination == file { try saveReference() }
+                else { try withAttachmentCopy(file, to: destination, register: saveReference) }
             } else { try saveReference() }
         }
-        return item.id
+        return (item.id, registeredAsset)
     }
 
     private static func withAttachmentCopy(_ source: URL, to destination: URL, register: () throws -> Void) throws {

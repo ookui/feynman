@@ -74,13 +74,17 @@ import JavaScriptCore
             """)
         try await wait("document.querySelector('#page-link-results strong')?.textContent.includes('HBM')")
         try await run("document.querySelector('#page-link-results [role=option]').click()")
-        try await wait("editor.getText().startsWith('[前半](<library:') && editor.getText().endsWith('>)后半')")
+        try await wait("editor.getText().startsWith('[前半](feynman:') && editor.getText().endsWith(')后半')")
         try await run("dropPageLink(session.file,link,20,innerHeight-1)", ["link":page.fields])
         try await wait("editor.getText().includes('feynman:')")
         guard m.finishInlineNote() else { throw Failure("正文保存失败") }
         try await wait("document.querySelectorAll('#doc a').length === 2")
-        try await run("article.querySelector('a[href^=\"library:\"]').click()")
-        try await wait("typeof file !== 'undefined' && file.startsWith('library:')")
+        guard let copied = m.snapshot.entries.first(where: { $0.title == name }), let source = copied.assets.first,
+              source.hasPrefix("project:references/files/"), m.snapshot.citations[copied.id]?.contains(path) == true,
+              try Data(contentsOf: m.assetURL(source)) == Data(contentsOf: asset) else { throw Failure("库内附件导入或关联失败") }
+        try await run("article.querySelector('a[href=' + JSON.stringify(href) + ']').click()", ["href":"feynman:" + copied.id])
+        for _ in 0..<100 where m.place != .entry(copied.id) { try await Task.sleep(for: .milliseconds(50)) }
+        guard m.place == .entry(copied.id) else { throw Failure("附件链接未打开 References") }
         print("PASS WebKit 阅读与编辑视图按位置插入、撤销、菜单搜索选中、保留选区、保存及点击跳转")
     }
 }

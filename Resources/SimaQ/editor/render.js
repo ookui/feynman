@@ -4,13 +4,22 @@
   if (!factory) throw new Error('markdown-it is required');
   const md = factory({html:true, linkify:true, breaks:false});
   const esc = md.utils.escapeHtml;
-  const safeTag = html => html.replace(/<!--[\s\S]*?-->|<[^>]*>/g, tag => {
+  const safeTag = (html, env) => html.replace(/<!--[\s\S]*?-->|<[^>]*>/g, tag => {
     if (/^<\/?(?:b|strong|i|em|s|del|u|sub|sup|mark|kbd|p|div|span|blockquote|ul|ol|li|table|thead|tbody|tr|th|td|details|summary|br|hr)\s*\/?\s*>$/i.test(tag)) return tag;
     if (typeof ManualHighlight !== 'undefined' && ManualHighlight.openColor(tag)) return tag;
+    // Rebuild the player from its source. User HTML attributes never reach the player.
+    if (/^<video\b/i.test(tag) && typeof DOMParser !== 'undefined') {
+      const src = new DOMParser().parseFromString(tag, 'text/html').querySelector('video')?.getAttribute('src');
+      if (!src) return '<video controls playsinline preload="metadata">';
+      const url = /^https?:\/\//i.test(src) ? src : /^(?:[a-z][\w+.-]*:|\/)/i.test(src) ? '' :
+        'feynman-media://local/?' + new URLSearchParams({file:env?.path || '', src});
+      return '<video controls playsinline preload="metadata" src="' + esc(url) + '">';
+    }
+    if (/^<\/video\s*>$/i.test(tag)) return '</video>';
     return esc(tag);
   });
-  md.renderer.rules.html_block = (t,i) => safeTag(t[i].content);
-  md.renderer.rules.html_inline = (t,i) => safeTag(t[i].content);
+  md.renderer.rules.html_block = (t,i,o,env) => safeTag(t[i].content,env);
+  md.renderer.rules.html_inline = (t,i,o,env) => safeTag(t[i].content,env);
   function imageURL(src, note, wiki = false) {
     const raw = src.split(/[?#]/)[0];
     const parent = note.split('/').slice(0,-1);

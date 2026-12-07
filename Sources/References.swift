@@ -23,7 +23,7 @@ private struct ReportLinksMenu: View {
     var body: some View {
         Menu("关联基础报告") {
             ForEach(m.snapshot.reports, id: \.self) { path in
-                Toggle(documentLabel(path), isOn: Binding(get: { entry.reportLinks.contains(path) || entry.anchors.contains(where: { $0.report == path }) }, set: { on in
+                Toggle(m.snapshot.pageTitle(path), isOn: Binding(get: { entry.reportLinks.contains(path) || entry.anchors.contains(where: { $0.report == path }) }, set: { on in
                     m.attempt {
                         if on {
                             guard var live = m.snapshot.resolve(entry.id) else { throw Failure("资料已删除。") }
@@ -166,6 +166,29 @@ struct ReferenceFilePage: View {
     var document: String?
     @State private var selection: String?
 
+    private func citingTitle(_ path: String) -> String {
+        if let entry = m.snapshot.entry(at: path) { return entry.title }
+        if let draft = m.stockBook.draft, path == draft.path { return draft.title.clean.isEmpty ? "投资判断草稿" : draft.title }
+        if let record = historyRecord(path) { return record.title }
+        return m.snapshot.pageTitle(path)
+    }
+
+    private func historyRecord(_ path: String) -> Judgment? {
+        m.stockBook.history.first { path == ".history-" + $0.id.uuidString + ".md" }
+    }
+
+    private func openCitation(_ path: String) {
+        if let entry = m.snapshot.entry(at: path) { m.go(.entry(entry.id)) }
+        else if path == m.stockBook.draft?.path { m.go(.judgmentEditor) }
+        else if let record = historyRecord(path), let project = m.project {
+            m.go(.overview)
+            m.stockHistoryYear[project.id] = Calendar.current.component(.year, from: record.date)
+            m.stockHistorySelection[project.id, default: []].insert(record.id)
+            m.lastHistoryRecord[project.id] = record.id
+            m.historyScrollTarget = record.id
+        } else { m.go(.doc(path)) }
+    }
+
     var body: some View {
         let sources = m.snapshot.sources(for: entry)
         let initial = document.map { $0.contains(":") ? $0 : "project:" + $0 }
@@ -177,6 +200,14 @@ struct ReferenceFilePage: View {
         VStack(alignment: .leading, spacing: 0) {
             PageHeading(title: entry.title, category: m.snapshot.isWebReference(entry) ? .webLinks : .kind(.references)) {
                 PageActions {
+                    let citing = (m.snapshot.citations[entry.id] ?? []).subtracting([entry.path]).sorted()
+                    if !citing.isEmpty {
+                        Menu("引用页面（\(citing.count)）") {
+                            ForEach(citing, id: \.self) { path in
+                                Button(citingTitle(path)) { openCitation(path) }
+                            }
+                        }.fixedSize()
+                    }
                     if sources.count > 1 {
                         Menu("选择来源") {
                             ForEach(sources, id: \.self) { item in Button(materialLabel(item)) { m.searchLanding = nil; selection = item } }
@@ -212,13 +243,15 @@ struct ReferenceFilePage: View {
                     if let raw = try? m.text(path) {
                         Reader(model: m, path: path, bodyText: Document(raw).body, allowsEditing: false)
                     } else { Text("无法读取这份 Markdown 文件。").padding() }
+                } else if HTMLAttachmentView.supports(file) {
+                    HTMLAttachmentPage(url: file, hit: landing).id(m.searchNavigation?.uuidString.appending(file.path) ?? file.path)
                 } else if MHTMLPreview.supports(file) {
                     MHTMLPreview(url: file).id(file)
                 } else if file.pathExtension.lowercased() == "pdf" {
                     SearchPDFPreview(url:file, occurrence:landing, navigation:m.searchNavigation)
-                } else if ["htm","html","svg","json","txt","csv"].contains(file.pathExtension.lowercased()), let landing,
+                } else if ["svg","json","txt","csv"].contains(file.pathExtension.lowercased()), let landing,
                           let raw = try? String(contentsOf: file, encoding: .utf8) {
-                    SearchTextPreview(text: ["html","htm"].contains(file.pathExtension.lowercased()) ? ProjectSearchIndex.htmlText(raw) : raw, hit:landing).id(m.searchNavigation)
+                    SearchTextPreview(text: raw, hit:landing).id(m.searchNavigation)
                 } else if ["json", "txt", "csv"].contains(file.pathExtension.lowercased()),
                           let raw = try? String(contentsOf: file, encoding: .utf8) {
                     ScrollView([.horizontal, .vertical]) {
@@ -230,6 +263,26 @@ struct ReferenceFilePage: View {
             } else if source != nil { Text("文件尚未同步或已移走。").padding() }
             else { Reader(model: m, path: entry.path, bodyText: entry.body, allowsEditing: false) }
         }.frame(maxHeight: .infinity, alignment: .top).modifier(ReferenceFileDrop(m: m))
+    }
+}
+
+private struct HTMLAttachmentPage: View {
+    let url: URL
+    let hit: SearchOccurrence?
+    @State private var showPage = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let hit, !showPage, let raw = try? String(contentsOf: url, encoding: .utf8) {
+                HStack {
+                    Spacer()
+                    Button("查看交互网页") { showPage = true }
+                }.padding(6)
+                SearchTextPreview(text: ProjectSearchIndex.htmlText(raw), hit: hit)
+            } else {
+                HTMLAttachmentView(url: url)
+            }
+        }
     }
 }
 

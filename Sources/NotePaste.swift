@@ -44,20 +44,31 @@ enum NotePaste {
         return lines.count >= 2 && lines[1].range(of: tableDivider, options: .regularExpression) != nil
     }
 
-    static func originalImages(from items: [NSPasteboardItem], beside note: URL) throws -> String? {
+    static func originalMedia(from items: [NSPasteboardItem], beside note: URL) throws -> String? {
         // Finder can advertise both the file and a preview on the same item.
         let images = try items.compactMap { item -> String? in
             if let value = item.string(forType: .fileURL) ?? item.string(forType: .URL),
-               let file = URL(string: value), file.isFileURL,
-               file.pathExtension.lowercased() == "svg" || UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) == true {
-                return try storeImage(Data(contentsOf: file), name: file.lastPathComponent, note: note)
+               let file = URL(string: value), file.isFileURL {
+                if file.pathExtension.lowercased() == "svg" || UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) == true {
+                    return try storeImage(Data(contentsOf: file), name: file.lastPathComponent, note: note)
+                }
+                return try PageAttachment.insert(file, name: file.lastPathComponent, beside: note)
+            }
+            for type in item.types {
+                guard let movie = UTType(type.rawValue) ?? UTType(mimeType: type.rawValue),
+                      let ext = movie.preferredFilenameExtension, NoteVideo.mime(ext) != nil,
+                      let bytes = item.data(forType: type), !bytes.isEmpty else { continue }
+                let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                defer { try? fm.removeItem(at: temp) }
+                try bytes.write(to: temp, options: .withoutOverwriting)
+                return try PageAttachment.insert(temp, name: "视频." + ext, beside: note)
             }
             for type in [svgType, .init("image/svg+xml")] where item.types.contains(type) {
                 if let bytes = item.data(forType: type) { return try storeImage(bytes, name: "图片.svg", note: note) }
             }
             return nil
         }
-        return images.isEmpty ? nil : images.joined(separator: "\n")
+        return images.isEmpty ? nil : images.joined(separator: images.contains { $0.hasPrefix("<video ") } ? "\n\n" : "\n")
     }
 
     private struct WebImage {
@@ -119,7 +130,7 @@ enum NotePaste {
     static func markdown(from board: NSPasteboard, beside note: URL, selection: String = "", htmlFallback: String? = nil, plainFallback: String? = nil) throws -> String? {
         if let text = board.string(forType: noteMarkdown) { return text }
         if let table = board.string(forType: tableMarkdown) { return table }
-        if let images = try originalImages(from: board.pasteboardItems ?? [], beside: note) { return images }
+        if let images = try originalMedia(from: board.pasteboardItems ?? [], beside: note) { return images }
         if let archived = try webArchiveMarkdown(board, note: note) { return archived }
         let plain = board.string(forType: .string) ?? plainFallback
         if let value = plain?.clean {
@@ -235,7 +246,7 @@ enum NotePaste {
             .replacingOccurrences(of: ")", with: "%29").replacingOccurrences(of: "<", with: "%3C")
             .replacingOccurrences(of: ">", with: "%3E")
     }
-    private static func link(_ name: String, _ href: String) -> String { "[" + label(name) + "](" + destination(href) + ")" }
+    static func link(_ name: String, _ href: String) -> String { "[" + label(name) + "](" + destination(href) + ")" }
 
     static func imageMarkdown(_ name: String, _ href: String) -> String { "!" + link(name, href) }
 
