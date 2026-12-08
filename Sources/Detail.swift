@@ -155,6 +155,7 @@ struct ProjectDetail: View {
     }
 
     private func entryHeading(_ e: Entry) -> some View {
+        let showsResearchButton = e.kind == .concepts || e.kind == .entities
         let header = PageHeading(title: e.title, category: .kind(e.kind), metadata: e.origin,
                                  status: e.kind == .questions ? QuestionStatusButton(m: m, question: e) : nil,
                                  editableTitle: EntryPageTitle(model: m, entry: e)) {
@@ -167,31 +168,39 @@ struct ProjectDetail: View {
                 if e.kind == .entities, p.info.stock == nil {
                     EntityStockActions(m: m, topic: p, entity: e).id(e.id)
                 }
-                Menu("更多") {
-                    if m.canEditNote(e.path) { Button("Insert Link…") { m.editorCommand("edit.link") } }
-                    Button(e.core ? "取消核心标记" : "标为核心条目") { m.toggleCore(e) }
-                    if e.kind != .questions { Button("用 AI 修订正文") { m.launch(.revise, context:e.path) } }
-                    EntryHierarchyActions(m: m, entry: e)
-                    if e.kind == .questions {
-                        Button(e.answered ? "重新打开问题" : "标为已回答") { m.toggleQuestionStatus(e.id) }
-                        if p.info.stock != nil {
-                            if e.role == "crux" { Button("移出关键问题") { m.attempt { try m.updateEntry(e.id) { $0.role = ""; $0.candidate = false } } } }
-                            else { Button("设为关键问题") { m.attempt { try m.updateEntry(e.id) { $0.setParent(nil, in: m.snapshot); $0.role = "crux"; $0.candidate = false } } } }
-                            Button("关联行业依据…") { m.dialog = .dependency(e) }
-                            Button("新建行业问题…") { m.dialog = .submit(e) }
+                HStack(spacing: 8) {
+                    if showsResearchButton {
+                        Button { m.launch(.revise, context: e.path) } label: {
+                            Label("AI研究", systemImage: "sparkles")
                         }
+                        .buttonStyle(ResearchActionStyle())
                     }
-                    if p.info.stock != nil && e.kind == .events {
-                        Button("提交到专题…") { m.dialog = .submit(e) }
-                    }
-                    if p.info.stock == nil { Button("引用到我的 Memo") { m.editDoc("memo.md",append:"[" + e.title + "](feynman:" + e.id + ")") } }
-                    Button("关联知识库资料…") { m.attach(library:true,to:e) }
-                    Button("添加参考资料…") { m.attach(library:false,to:e) }
-                    Button("回写到知识库…") { m.dialog = .cite(e) }
-                    Divider()
-                    Button("合并到其他条目…") { m.dialog = .merge(e) }
-                    Button("删除条目…") { m.dialog = .remove(e) }
-                }.fixedSize()
+                    Menu("更多") {
+                        if m.canEditNote(e.path) { Button("Insert Link…") { m.editorCommand("edit.link") } }
+                        Button(e.core ? "取消核心标记" : "标为核心条目") { m.toggleCore(e) }
+                        if e.kind != .questions && !showsResearchButton { Button("用 AI 修订正文") { m.launch(.revise, context:e.path) } }
+                        EntryHierarchyActions(m: m, entry: e)
+                        if e.kind == .questions {
+                            Button(e.answered ? "重新打开问题" : "标为已回答") { m.toggleQuestionStatus(e.id) }
+                            if p.info.stock != nil {
+                                if e.role == "crux" { Button("移出关键问题") { m.attempt { try m.updateEntry(e.id) { $0.role = ""; $0.candidate = false } } } }
+                                else { Button("设为关键问题") { m.attempt { try m.updateEntry(e.id) { $0.setParent(nil, in: m.snapshot); $0.role = "crux"; $0.candidate = false } } } }
+                                Button("关联行业依据…") { m.dialog = .dependency(e) }
+                                Button("新建行业问题…") { m.dialog = .submit(e) }
+                            }
+                        }
+                        if p.info.stock != nil && e.kind == .events {
+                            Button("提交到专题…") { m.dialog = .submit(e) }
+                        }
+                        if p.info.stock == nil { Button("引用到我的 Memo") { m.editDoc("memo.md",append:"[" + e.title + "](feynman:" + e.id + ")") } }
+                        Button("关联知识库资料…") { m.attach(library:true,to:e) }
+                        Button("添加参考资料…") { m.attach(library:false,to:e) }
+                        Button("回写到知识库…") { m.dialog = .cite(e) }
+                        Divider()
+                        Button("合并到其他条目…") { m.dialog = .merge(e) }
+                        Button("删除条目…") { m.dialog = .remove(e) }
+                    }.fixedSize()
+                }
             }
         }
         return ViewThatFits(in:.vertical) {
