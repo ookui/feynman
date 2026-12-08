@@ -68,6 +68,13 @@
       };
       busy=true; worker.postMessage({graph:data});
     }
+    // Resizing a canvas clears its bitmap. During a page transition WebKit
+    // can defer animation frames, so paint the replacement bitmap immediately.
+    function paintNow() {
+      if (paused) return;
+      cancelAnimationFrame(frame);
+      draw();
+    }
     function resize() {
       const r=canvas.getBoundingClientRect();
       if (!r.width || !r.height) return;
@@ -79,7 +86,8 @@
       if (canvas.height!==pixelsHigh) canvas.height=pixelsHigh;
       ctx.setTransform(pixelRatio,0,0,pixelRatio,0,0);
       if(fitting) fit();
-      drawSoon();
+      paintNow();
+      return true;
     }
     function hideTip() { hovered=null; tip.hidden=true; canvas.style.cursor='grab'; }
     function zoom(factor,x=width/2,y=height/2) {
@@ -262,6 +270,12 @@
     panel.querySelector('[data-zoom="in"]').onclick=()=>zoom(1.35);
     panel.querySelector('[data-zoom="out"]').onclick=()=>zoom(1/1.35);
     panel.querySelector('[data-zoom="fit"]').onclick=fit;
+    function restoreCanvas() {
+      const ratio=window.devicePixelRatio||1;
+      ctx.setTransform(ratio,0,0,ratio,0,0);
+      if (!resize()) paintNow();
+    }
+    canvas.addEventListener('contextrestored',restoreCanvas);
     const observer=new ResizeObserver(resize); observer.observe(canvas);
     document.addEventListener('sima:preferences',drawSoon);
     let previous='';
@@ -276,9 +290,10 @@
         selected=graph.nodes.find(n=>n.path===path)||null;
         counts.textContent=graph.nodes.length+' '+tr('节点')+' · '+graph.edges.length+' '+tr('关系');
         message.hidden=!!graph.nodes.length; message.textContent=tr('没有可显示的节点');
-        resize();
-        if (fitting) fit();
-        drawSoon();
+        if (!resize()) {
+          if (fitting) fit();
+          paintNow();
+        }
       },
       state() { return {cx,cy,scale,fitScale,fitting,selected:selected?.path||null}; },
       restore(state) {
@@ -290,10 +305,10 @@
       pause(value) {
         paused=value; drag=null; hideTip();
         if (value) { cancelAnimationFrame(frame); frame=0; }
-        else { resize(); drawSoon(); }
+        else { restoreCanvas(); }
       },
       error(text) { message.hidden=false; message.textContent=text; previous=''; },
-      destroy() { paused=true; worker?.terminate(); worker=null; observer.disconnect(); cancelAnimationFrame(frame); document.removeEventListener('sima:preferences',drawSoon); }
+      destroy() { paused=true; worker?.terminate(); worker=null; observer.disconnect(); canvas.removeEventListener('contextrestored',restoreCanvas); cancelAnimationFrame(frame); document.removeEventListener('sima:preferences',drawSoon); }
     };
   }
   window.SimaGraph={mount};

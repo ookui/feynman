@@ -451,6 +451,16 @@ import WebKit
               canvas.style.outlineColor = '#00ff00';
               projectGraph.pause(false);
               projectGraph.update(both);
+              // A newly visible web view may not receive an animation frame yet.
+              function hasInk() {
+                const {data} = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                return data.some((value, index) => index % 4 === 3 && value !== 0);
+              }
+              if (!hasInk()) return '首帧等待动画回调时关系图为空';
+              projectGraph.pause(true);
+              canvas.width = canvas.width;
+              projectGraph.pause(false);
+              if (!hasInk()) return '切回图页后未恢复画布';
               document.querySelector('[data-zoom="in"]').click();
               if (paint() !== 'blue edge ink red') return '初始节点或连线未绘制';
               const camera = JSON.stringify(projectGraph.state());

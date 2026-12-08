@@ -50,6 +50,7 @@ struct ProjectDetail: View {
             .fixedSize(horizontal: false, vertical: true)
             Divider()
             ProjectGraph(model: m)
+                .id(p.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }

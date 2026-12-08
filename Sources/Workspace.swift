@@ -243,6 +243,7 @@ enum Dialog: Identifiable {
     var canGoBack: Bool { !previousVisits.isEmpty }
     var canGoForward: Bool { !nextVisits.isEmpty }
     private var currentVisit: Visit { Visit(projectID: project?.id, historyRecord: place == .overview && isCompany ? project.flatMap { lastHistoryRecord[$0.id] } : nil, place: place, anchor: focus, passage: passage, fragment: headingFragment) }
+    var roadmapSurface: ProjectGraph.Surface?
     var generation = 0
     var refreshing = false
     var lastSignature: String?
@@ -284,6 +285,7 @@ enum Dialog: Identifiable {
         if let destination { display(Visit(projectID: p.id, place: valid(destination) ? destination : .overview, fragment: fragment)) }
     }
     private func loadProject(_ p: ProjectAt) {
+        roadmapSurface = nil
         historyScrollTarget = nil
         generation += 1; project = p; snapshot = Snapshot(); lastSignature = nil; resetSearch(for: p); focus = nil; headingFragment = nil; inspect = false
         hiddenGraphFilters = preferences.stringArray(forKey: "hiddenGraphFilters." + p.id).map(Set.init) ?? PageCategory.defaultHiddenGraphFilters
@@ -324,6 +326,7 @@ enum Dialog: Identifiable {
         refreshProjects()
     }
     private func loadAtlas() {
+        roadmapSurface = nil
         historyScrollTarget = nil
         generation += 1; project = nil; place = .overview; snapshot = Snapshot(); notice = ""; focus = nil; headingFragment = nil; inspect = false; resetSearch(for: nil)
         stockBook = StockBook(); stockBookOriginal = nil; company = CompanyState()

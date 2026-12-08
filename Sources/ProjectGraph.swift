@@ -84,19 +84,57 @@ struct ProjectGraphData: Codable, Equatable {
 struct ProjectGraph: NSViewRepresentable {
     @ObservedObject var model: Workspace
     var atlas = false
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
-        let model: Workspace
-        var atlas = false
+    @MainActor final class Surface: WKWebView, WKNavigationDelegate, WKScriptMessageHandler {
+        weak var model: Workspace?
+        let atlas: Bool
         var ready = false
         var data: ProjectGraphData?
-        init(_ model: Workspace) { self.model = model }
-        func draw(_ web: WKWebView) {
-            guard ready, let data, let value = try? json(data) else { return }
-            web.evaluateJavaScript("updateGraph(" + value + ", " + (atlas ? "true" : "false") + ")")
+        init(model: Workspace, atlas: Bool) {
+            self.model = model
+            self.atlas = atlas
+            super.init(frame: .zero, configuration: WKWebViewConfiguration())
+            navigationDelegate = self
         }
-        func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) { ready = true; draw(web) }
+        required init?(coder: NSCoder) { nil }
+
+        func loadGraphPage() {
+            ready = false
+            if let url = Bundle.main.url(forResource: "graph", withExtension: "html") {
+                loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+            }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            ready = false
+            if superview != nil { loadGraphPage() }
+        }
+
+        func attach(to host: NSView) {
+            if superview != nil { detach() }
+            frame = host.bounds
+            autoresizingMask = [.width, .height]
+            host.addSubview(self)
+            configuration.userContentController.add(self, name: "graph")
+            if ready {
+                evaluateJavaScript("projectGraph.pause(false)")
+                draw()
+            } else if !isLoading {
+                loadGraphPage()
+            }
+        }
+
+        func detach() {
+            configuration.userContentController.removeScriptMessageHandler(forName: "graph")
+            if ready { evaluateJavaScript("projectGraph.pause(true)") }
+            removeFromSuperview()
+        }
+        func draw() {
+            guard ready, superview != nil, let data, let value = try? json(data) else { return }
+            evaluateJavaScript("updateGraph(" + value + ", " + (atlas ? "true" : "false") + ")")
+        }
+        func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) { ready = true; draw() }
         @MainActor func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard let path = message.body as? String, data?.nodes.contains(where: { $0.path == path }) == true else { return }
+            guard let model, superview != nil, let path = message.body as? String, data?.nodes.contains(where: { $0.path == path }) == true else { return }
             if atlas {
                 let stock = path.hasPrefix("stock/")
                 if let p = (stock ? model.stocks : model.projects).first(where: { (stock ? "stock/" : "topic/") + $0.id == path }) {
@@ -109,23 +147,31 @@ struct ProjectGraph: NSViewRepresentable {
             else { model.attempt { try model.openMaterial(path) } }
         }
     }
-    func makeCoordinator() -> Coordinator { Coordinator(model) }
-    func makeNSView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.userContentController.add(context.coordinator, name: "graph")
-        let web = WKWebView(frame: .zero, configuration: config)
-        web.navigationDelegate = context.coordinator
-        if let page = Bundle.main.url(forResource: "graph", withExtension: "html") {
-            web.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
+    // SwiftUI can dismantle the old host after the new one has appeared.
+    // Each host only releases the surface that is still attached to it.
+    func makeNSView(context: Context) -> NSView {
+        let host = NSView()
+        let surface: Surface
+        if !atlas, let existing = model.roadmapSurface {
+            surface = existing
+        } else {
+            surface = Surface(model: model, atlas: atlas)
+            if !atlas { model.roadmapSurface = surface }
         }
-        return web
+        surface.attach(to: host)
+        return host
     }
-    func updateNSView(_ web: WKWebView, context: Context) {
-        context.coordinator.atlas = atlas
+
+    func updateNSView(_ host: NSView, context: Context) {
+        guard let surface = host.subviews.first as? Surface else { return }
         let next = atlas ? ProjectGraphData(projects: model.projects, stocks: model.stocks) : ProjectGraphData(model.snapshot, hidden: model.hiddenGraphFilters)
-        if context.coordinator.data != next { context.coordinator.data = next; context.coordinator.draw(web) }
+        if surface.data != next {
+            surface.data = next
+            surface.draw()
+        }
     }
-    static func dismantleNSView(_ web: WKWebView, coordinator: Coordinator) {
-        web.configuration.userContentController.removeScriptMessageHandler(forName: "graph")
+
+    static func dismantleNSView(_ host: NSView, coordinator: Void) {
+        (host.subviews.first as? Surface)?.detach()
     }
 }
