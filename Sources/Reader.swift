@@ -32,7 +32,11 @@ final class NoteWebView: WKWebView {
                   $0.action == NSSelectorFromString("copy:") || $0.identifier?.rawValue == "WKMenuItemIdentifierCopy"
               }) else { return }
         menu.addItem(.separator())
-        for (title, command) in [("高亮", "format.highlight"), ("颜色…", "format.highlight.choose")] {
+        let actions = [
+            (NSLocalizedString("Highlight", comment: "Context menu action to highlight selected text"), "format.highlight"),
+            (NSLocalizedString("Color…", comment: "Context menu action to choose a highlight color"), "format.highlight.choose")
+        ]
+        for (title, command) in actions {
             let item = menu.addItem(withTitle: title, action: #selector(highlightSelection(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = command
