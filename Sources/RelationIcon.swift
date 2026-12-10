@@ -44,7 +44,6 @@ enum RelationIcon: String, CaseIterable {
 }
 
 struct RelationEmblem: View {
-    static let nodeSize: CGFloat = 30
     static let hubSize: CGFloat = 40
 
     let icon: RelationIcon

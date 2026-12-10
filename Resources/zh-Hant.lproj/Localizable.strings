@@ -55,3 +55,21 @@
 "Color…" = "顏色…";
 "Highlight Color…" = "醒目提示顏色…";
 "Clear Highlight" = "清除醒目提示";
+
+"Relationship Graph Font Sizes" = "關係圖字級";
+"Parent Node" = "母節點";
+"Parent Node · Long Title" = "母節點 · 長標題";
+"Child Node" = "子節點";
+"Child Node · Long Title" = "子節點 · 長標題";
+"Restore Default Font Sizes" = "回復預設字級";
+"%lld pt" = "%lld 點";
+"Settings" = "設定";
+"General" = "一般";
+"Appearance" = "外觀";
+"AI Research" = "AI 研究";
+"Research Instructions" = "研究指令";
+"Additional Allowed Tools" = "額外允許的工具";
+"Comma-separated rules" = "多條規則以半形逗號分隔";
+"Editor" = "編輯器";
+"Default Highlight Color" = "預設醒目提示顏色";
+"Done" = "完成";

@@ -55,3 +55,21 @@
 "Color…" = "颜色…";
 "Highlight Color…" = "高亮颜色…";
 "Clear Highlight" = "清除高亮";
+
+"Relationship Graph Font Sizes" = "关系图字号";
+"Parent Node" = "母节点";
+"Parent Node · Long Title" = "母节点 · 长标题";
+"Child Node" = "子节点";
+"Child Node · Long Title" = "子节点 · 长标题";
+"Restore Default Font Sizes" = "恢复默认字号";
+"%lld pt" = "%lld 点";
+"Settings" = "设置";
+"General" = "通用";
+"Appearance" = "外观";
+"AI Research" = "AI 研究";
+"Research Instructions" = "研究指令";
+"Additional Allowed Tools" = "附加允许的工具";
+"Comma-separated rules" = "多条规则用英文逗号分隔";
+"Editor" = "编辑器";
+"Default Highlight Color" = "默认高亮颜色";
+"Done" = "完成";

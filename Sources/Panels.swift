@@ -68,7 +68,7 @@ struct Panels: View {
             TextField("项目名称，例如 AI 医疗",text:$title)
             TextField("你想弄清什么？（选填）",text:$intent,axis:.vertical).lineLimit(2...5)
             if let root = m.root { Text("保存到 " + root.appendingPathComponent("Feynman").path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
-            else { Button("选择工作目录…") { if let url = m.chooseFolder("选择知识库或其他工作目录") { m.setRoot(url) } } }
+            else { WorkspaceSettingsButton(m: m) }
             HStack { Spacer(); cancel(); Button("创建项目") { m.create(title,intent:intent) }.keyboardShortcut(.defaultAction).disabled(title.clean.isEmpty || m.root == nil) }
         case .continueProject:
             Text("继续研究此项目").font(.title2.bold())
@@ -281,8 +281,22 @@ private enum MenuLanguage: String, CaseIterable {
     }
 }
 
+struct WorkspaceSettingsButton: View {
+    @ObservedObject var m: Workspace
+    @State private var showingSettings = false
+
+    var body: some View {
+        Button("选择工作目录…") { showingSettings = true }
+            .sheet(isPresented: $showingSettings) { SettingsPanel(m: m) }
+    }
+}
+
 struct SettingsPanel: View {
     @ObservedObject var m: Workspace
+    @Environment(\.dismiss) private var dismiss
+    @State private var section = SectionID.general
+    @AppStorage("textHighlightColor") private var highlightColor = "person"
+    @AppStorage("claude.allowedTools") private var claudeAllowedTools = ""
     @AppStorage("researchProvider") var provider = ResearchProvider.codex
     @State var cli = UserDefaults.standard.string(forKey: ResearchProvider.selected.pathKey) ?? ""
     @State var action = Action.preflight
@@ -292,23 +306,76 @@ struct SettingsPanel: View {
     @State var detected = ""
     @State private var claudeDesktop: URL?
     @State private var menuLanguage = MenuLanguage.selected
+    private enum SectionID { case general, appearance, research }
+
     var body: some View {
-        VStack(alignment:.leading,spacing:14) {
-            Text("本机设置").font(.title2.bold())
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Settings").font(.title2.bold())
+            Picker("Settings", selection: $section) {
+                Text("General").tag(SectionID.general)
+                Text("Appearance").tag(SectionID.appearance)
+                Text("AI Research").tag(SectionID.research)
+            }.pickerStyle(.segmented).labelsHidden()
+            Form {
+                switch section {
+                case .general: general
+                case .appearance: appearance
+                case .research: research
+                }
+            }.formStyle(.grouped)
             HStack {
-                Picker("Menu Bar Language", selection: $menuLanguage) {
-                    Text("Follow System").tag(MenuLanguage.system)
-                    Text(verbatim: "English").tag(MenuLanguage.english)
-                    Text(verbatim: "简体中文").tag(MenuLanguage.simplified)
-                    Text(verbatim: "繁體中文").tag(MenuLanguage.traditional)
-                }.fixedSize()
-                Text("Applies after restarting Feynman.").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20).frame(width: 585, height: 510)
+        .onAppear { detect() }
+        .onChange(of: cli) { UserDefaults.standard.set(cli, forKey: provider.pathKey); detect() }
+        .onChange(of: action) { _, new in skill = Terminal.skill(new); prompt = Terminal.instruction(new) }
+        .onChange(of: skill) { persist() }.onChange(of: prompt) { persist() }
+    }
+
+    @ViewBuilder private var general: some View {
+        Section("General") {
+            Picker("Menu Bar Language", selection: $menuLanguage) {
+                Text("Follow System").tag(MenuLanguage.system)
+                Text(verbatim: "English").tag(MenuLanguage.english)
+                Text(verbatim: "简体中文").tag(MenuLanguage.simplified)
+                Text(verbatim: "繁體中文").tag(MenuLanguage.traditional)
             }.onChange(of: menuLanguage) { _, choice in choice.save() }
-            Text("工作目录").font(.headline)
-            HStack { Text(m.root?.path ?? "尚未选择").lineLimit(2).textSelection(.enabled); Spacer(); Button("选择…") { if let url=m.chooseFolder("选择知识库或工作目录，新项目将保存在其中的 Feynman 目录") { m.setRoot(url) } } }
-            Divider()
+            Text("Applies after restarting Feynman.").font(.caption).foregroundStyle(.secondary)
+            LabeledContent("工作目录") {
+                HStack {
+                    Text(m.root?.path ?? "尚未选择").lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    Button("选择…") {
+                        if let url = m.chooseFolder("选择知识库或工作目录，新项目将保存在其中的 Feynman 目录") {
+                            m.setRoot(url)
+                        }
+                    }.fixedSize()
+                }
+            }
             OverviewShortcutSetting()
-            Text("AI 研究设置").font(.headline)
+        }
+    }
+
+    @ViewBuilder private var appearance: some View {
+        RelationGraphFontSettings()
+        Section("Editor") {
+            Picker("Default Highlight Color", selection: $highlightColor) {
+                Text("浅黄绿").tag("person")
+                Text("杏橙").tag("mom")
+                Text("薄荷绿").tag("investlog")
+                Text("浅蓝").tag("org")
+                Text("灰蓝").tag("books")
+                Text("淡紫").tag("event")
+                Text("丁香紫").tag("insight")
+                Text("浅粉").tag("project")
+            }
+        }
+    }
+
+    @ViewBuilder private var research: some View {
+        Section("AI Research") {
             Picker("默认 AI 服务", selection: $provider) {
                 ForEach(ResearchProvider.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented).onChange(of: provider) { _, next in
@@ -321,7 +388,9 @@ struct SettingsPanel: View {
                     Text(claudeDesktop?.path ?? "未检测到桌面应用").lineLimit(2).textSelection(.enabled)
                     Button("重新检测") { detect() }
                 }
-                Text("自动研究与章节回写使用 Claude Code 命令行").font(.subheadline)
+                LabeledContent("Additional Allowed Tools") {
+                    TextField("Comma-separated rules", text: $claudeAllowedTools).labelsHidden()
+                }
             }
             HStack { TextField("自动检测，或输入可执行文件路径",text:$cli); Button("浏览…") { let panel=NSOpenPanel(); if panel.runModal() == .OK, let url=panel.url { cli=url.path } } }
             Text(detected).lineLimit(2).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -333,20 +402,17 @@ struct SettingsPanel: View {
                     } catch { test = error.localizedDescription }
                 }
             }; Text(test).font(.caption) }
-            Divider()
-            Text("研究指令").font(.headline)
+        }
+        Section("Research Instructions") {
             Picker("研究动作",selection:$action) { ForEach(Action.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
             if action == .question { Text("由当前研究终端直接回答问题").foregroundStyle(.secondary) }
             else if action == .company { Text("个股项目的开题、快照、排雷、时间线与同步命题均使用此 skill").font(.caption).foregroundStyle(.secondary) }
             if action != .question { TextField("Skill 名称（可留空）",text:$skill) }
             Text("默认指令").font(.caption).foregroundStyle(.secondary)
             TextEditor(text:$prompt).frame(height:64).border(.gray.opacity(0.25))
-            HStack { Spacer(); Button("完成") { persist(); m.dialog=nil }.keyboardShortcut(.defaultAction) }
-        }.padding(24).frame(width:565).onAppear { detect() }
-        .onChange(of:cli) { UserDefaults.standard.set(cli, forKey: provider.pathKey); detect() }
-        .onChange(of:action) { _, new in skill=Terminal.skill(new); prompt=Terminal.instruction(new) }
-        .onChange(of:skill) { persist() }.onChange(of:prompt) { persist() }
+        }
     }
+
     func persist() { UserDefaults.standard.set(skill.clean,forKey:"skill." + action.rawValue); UserDefaults.standard.set(prompt,forKey:"prompt." + action.rawValue) }
     func detect() {
         if provider == .claude {

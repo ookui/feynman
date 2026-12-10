@@ -69,24 +69,14 @@ private struct IndustryTag: View {
     }
 }
 
-/// The type line of a node: the industry tag first when it comes from a topic.
-private struct NodeTypeLine: View {
-    let node: RelationNode
-    var body: some View {
-        HStack(spacing: 4) {
-            if node.industry { IndustryTag() }
-            Text(node.typeLabel).font(.system(size: 10, weight: .medium)).foregroundStyle(node.icon.color)
-        }
-    }
-}
-
 struct EntryRelations: View {
     @ObservedObject var model: Workspace
     let entry: Entry
     let graphWidth: CGFloat
+    private var fonts = RelationGraphFonts()
     @AppStorage("entryRelationsList") private var list = false
     @State private var hovered: RelationTarget?
-    @State private var enlarged = false
+    @State private var showOverview = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var nodes: [RelationNode] {
@@ -135,7 +125,7 @@ struct EntryRelations: View {
                                        typeLabel: typeLabel, detail: typeLabel,
                                        icon: icon))
         }
-        // Industry basis last, so the nodes sit together on one arc of the graph.
+        // Keep industry sources after local entries in the list.
         if entry.kind == .questions, model.project?.info.stock != nil {
             for state in model.company.dependencies[entry.id] ?? [] {
                 let kind = state.kind ?? .questions
@@ -191,7 +181,7 @@ struct EntryRelations: View {
                 network(items)
             }
             if items.contains(where: \.industry) { IndustryLegend() }
-        }.onChange(of: entry.id) { _, _ in hovered = nil; enlarged = false }
+        }.onChange(of: entry.id) { _, _ in hovered = nil; showOverview = false }
     }
 
     private func heading(count: Int) -> some View {
@@ -270,100 +260,134 @@ struct EntryRelations: View {
                 }
             }
         }
-        let layout = RelationLayout(count: items.count, width: graphWidth)
-        let selected = items.firstIndex { $0.id == hovered }
+        let layout = RelationGroupLayout(types: items.map(\.typeLabel), width: graphWidth,
+                                         parentSize: fonts.parent, parentWrapped: fonts.parentWrapped,
+                                         childSize: fonts.child, childWrapped: fonts.childWrapped)
         let overview = min(1, 680 / layout.height)
-        // Only very large graphs use a fit-to-height overview; width selects an actual layout.
-        let scale = enlarged ? 1 : overview
+        let scale = showOverview ? overview : 1
         return ZStack(alignment: .topTrailing) {
-                    ZStack {
-                        Canvas { context, _ in
-                            for edge in edges {
-                                let a = layout.points[edge.first], b = layout.points[edge.second]
-                                let path = layout.peerLink(from: a, to: b)
-                                let highlighted = selected == edge.first || selected == edge.second
-                                context.stroke(path, with: .color(.secondary.opacity(highlighted ? 0.65 : 0.26)),
-                                               style: StrokeStyle(lineWidth: highlighted ? 1.5 : 1, dash: [2, 4]))
-                            }
-                            for (i, point) in layout.points.enumerated() {
-                                let path = layout.branch(to: point)
-                                let highlighted = selected == i
-                                if items[i].industry {
-                                    // From a topic: dashed, in the topic colour.
-                                    context.stroke(path, with: .color(IndustryMark.color.opacity(highlighted ? 0.95 : 0.6)),
-                                                   style: StrokeStyle(lineWidth: highlighted ? 1.8 : 1.3, dash: [5, 3]))
-                                    continue
-                                }
-                                let stroke = highlighted ? items[i].icon.color : Color(.sRGB, white: selected == nil ? 0.78 : 0.86, opacity: 1)
-                                context.stroke(path, with: .color(stroke), lineWidth: highlighted ? 1.8 : 1.1)
-                            }
-                            // Clear the line layer under the translucent icon plates.
-                            context.blendMode = .destinationOut
-                            func clearNode(at point: CGPoint, size: CGFloat) {
-                                let bounds = CGRect(x: point.x - size / 2, y: point.y - size / 2, width: size, height: size)
-                                context.fill(Path(roundedRect: bounds, cornerRadius: size * 0.28, style: .continuous), with: .color(.black))
-                            }
-                            clearNode(at: layout.center, size: RelationEmblem.hubSize)
-                            for point in layout.points { clearNode(at: point, size: RelationEmblem.nodeSize) }
-                        }.allowsHitTesting(false).accessibilityHidden(true)
-                        hub(compact: layout.narrow).position(layout.center)
-                        ForEach(Array(items.enumerated()), id: \.element.id) { i, node in
-                            let point = layout.points[i]
-                            let left = !layout.narrow && point.x < layout.center.x
-                            let labelWidth = layout.labelWidth(at: point)
-                            orbitNode(node, left: left, labelWidth: labelWidth)
-                                .position(x: point.x + (left ? -1 : 1) * (labelWidth + 8) / 2, y: point.y)
+            ZStack(alignment: .topLeading) {
+                ForEach(layout.groups, id: \.type) { group in
+                    let color = items[group.indices[0]].icon.color
+                    let bounds = group.bounds
+                    RoundedRectangle(cornerRadius: 9)
+                        .fill(color.opacity(0.055))
+                        .frame(width: bounds.width, height: bounds.height)
+                        .position(x: bounds.midX, y: bounds.midY)
+                    HStack(spacing: 5) {
+                        Text(group.type).fontWeight(.semibold)
+                        Text("\(group.indices.count)").monospacedDigit()
+                    }
+                    .font(.system(size: 11)).foregroundStyle(color)
+                    .frame(width: bounds.width - 20, alignment: group.onLeft ? .trailing : .leading)
+                    .position(x: bounds.midX, y: group.headerY)
+                }
+                Canvas { context, _ in
+                    var trunk = Path()
+                    trunk.move(to: layout.rootPort)
+                    trunk.addLine(to: CGPoint(x: layout.rootPort.x, y: layout.groups.map(\.headerY).max() ?? layout.rootPort.y))
+                    context.stroke(trunk, with: .color(.secondary.opacity(0.35)), lineWidth: 1)
+                    for group in layout.groups {
+                        let color = items[group.indices[0]].icon.color
+                        let edgeX = group.onLeft ? group.bounds.maxX : group.bounds.minX
+                        var twig = Path()
+                        twig.move(to: CGPoint(x: layout.rootPort.x, y: group.headerY))
+                        twig.addLine(to: CGPoint(x: edgeX, y: group.headerY))
+                        context.stroke(twig, with: .color(color.opacity(0.55)), lineWidth: 1)
+                        var previousY = group.headerY
+                        for index in group.indices {
+                            let point = layout.points[index]
+                            let node = items[index]
+                            let lineColor = node.industry ? IndustryMark.color : color
+                            var branch = Path()
+                            branch.move(to: CGPoint(x: edgeX, y: previousY))
+                            branch.addLine(to: CGPoint(x: edgeX, y: point.y - 7))
+                            branch.addQuadCurve(to: CGPoint(x: edgeX + (group.onLeft ? -7 : 7), y: point.y),
+                                                control: CGPoint(x: edgeX, y: point.y))
+                            previousY = point.y - 7
+                            context.stroke(branch, with: .color(lineColor.opacity(hovered == node.id ? 0.85 : 0.35)),
+                                           style: StrokeStyle(lineWidth: 1, dash: node.industry ? [4, 3] : []))
                         }
                     }
-                    .frame(width: layout.width, height: layout.height)
-                    .scaleEffect(scale, anchor: .top)
-                    .frame(width: layout.width, height: layout.height * scale, alignment: .top)
-                if overview < 1 {
-                    Button { enlarged.toggle() } label: {
-                        Image(systemName: enlarged ? "arrow.down.right.and.arrow.up.left" : "plus.magnifyingglass")
-                    }.buttonStyle(.borderless).help(enlarged ? "显示全部关联" : "放大查看，可滚动浏览")
-                    .accessibilityLabel(enlarged ? "显示全部关联" : "放大关系图")
+                    for edge in edges {
+                        let active = items[edge.first].id == hovered || items[edge.second].id == hovered
+                        let path = layout.peerLink(from: layout.points[edge.first], to: layout.points[edge.second])
+                        context.stroke(path, with: .color(.secondary.opacity(active ? 0.85 : 0.28)),
+                                       style: StrokeStyle(lineWidth: active ? 1.6 : 1, dash: [2, 3]))
+                    }
+                }.allowsHitTesting(false).accessibilityHidden(true)
+                hub(layout)
+                ForEach(layout.groups, id: \.type) { group in
+                    ForEach(group.indices, id: \.self) { index in
+                        let node = items[index]
+                        graphNode(node, left: group.onLeft, width: group.bounds.width - 16, height: layout.rowHeight)
+                            .position(x: group.bounds.midX, y: layout.points[index].y)
+                    }
                 }
+            }
+            .frame(width: graphWidth, height: layout.height)
+            .scaleEffect(scale, anchor: .top)
+            .frame(width: graphWidth, height: layout.height * scale, alignment: .top)
+            if overview < 1 {
+                Button { showOverview.toggle() } label: {
+                    Image(systemName: showOverview ? "plus.magnifyingglass" : "minus.magnifyingglass")
+                }.buttonStyle(.borderless)
+                .help(showOverview ? "放大查看，可滚动浏览" : "显示全部关联")
+                .accessibilityLabel(showOverview ? "放大关系图" : "显示全部关联")
+            }
         }
     }
 
-    private func hub(compact: Bool) -> some View {
+    private func hub(_ layout: RelationGroupLayout) -> some View {
         let typeLabel = "当前 · " + entry.kind.englishLabel
-        return RelationEmblem(icon: RelationIcon(entry.kind), size: RelationEmblem.hubSize, isHub: true)
-            .overlay(alignment: compact ? .leading : .top) {
-                VStack(alignment: compact ? .leading : .center, spacing: 2) {
-                    Text(typeLabel).font(.system(size: 10, weight: .medium)).foregroundStyle(RelationIcon(entry.kind).color)
-                    Text(entry.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(ink)
-                        .multilineTextAlignment(compact ? .leading : .center).lineLimit(2)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(width: compact ? graphWidth - 63 : 110, alignment: compact ? .leading : .center)
-                .background(paper)
-                .offset(x: compact ? 51 : 0, y: compact ? 0 : 45)
+        let icon = RelationIcon(entry.kind)
+        let title = VStack(alignment: layout.twoColumns ? .center : .leading, spacing: 2) {
+            Text(typeLabel).font(.system(size: 10, weight: .semibold)).foregroundStyle(icon.color)
+            graphTitle(entry.title, size: fonts.parent, compactSize: fonts.parentWrapped, weight: .bold)
+        }
+        return Group {
+            if layout.twoColumns {
+                VStack(spacing: 3) {
+                    RelationEmblem(icon: icon, size: RelationEmblem.hubSize, isHub: true)
+                    title.multilineTextAlignment(.center)
+                }.frame(width: graphWidth - 56).position(x: graphWidth / 2, y: layout.hubY)
+            } else {
+                HStack(spacing: 8) {
+                    RelationEmblem(icon: icon, size: RelationEmblem.hubSize, isHub: true)
+                    title
+                }.frame(width: graphWidth - 23, alignment: .leading)
+                    .position(x: (graphWidth - 23) / 2, y: layout.hubY)
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(typeLabel + "，" + entry.title).help(typeLabel + "\n" + entry.title)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(typeLabel + "，" + entry.title).help(typeLabel + "\n" + entry.title)
     }
 
-    private func orbitNode(_ node: RelationNode, left: Bool, labelWidth: CGFloat) -> some View {
+    private func graphTitle(_ title: String, size: Int, compactSize: Int, weight: Font.Weight) -> some View {
+        ViewThatFits(in: .horizontal) {
+            Text(verbatim: title).font(.system(size: CGFloat(size), weight: weight)).lineLimit(1).fixedSize()
+            Text(verbatim: title).font(.system(size: CGFloat(compactSize), weight: weight)).lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }.foregroundStyle(ink)
+    }
+
+    private func graphNode(_ node: RelationNode, left: Bool, width: CGFloat, height: CGFloat) -> some View {
         let active = hovered == node.id
-        let dot = RelationEmblem(icon: node.icon, size: RelationEmblem.nodeSize)
-            .overlay { if node.industry { IndustryRing(size: RelationEmblem.nodeSize) } }
-        let label = VStack(alignment: left ? .trailing : .leading, spacing: 2) {
-            NodeTypeLine(node: node)
-            Text(node.title).font(.system(size: 13, weight: active ? .semibold : .medium))
-                .foregroundStyle(ink).lineLimit(2)
+        let dot = RelationEmblem(icon: node.icon, size: 24)
+            .overlay { if node.industry { IndustryRing(size: 24) } }
+        let label = VStack(alignment: left ? .trailing : .leading, spacing: 1) {
+            if node.industry { IndustryTag() }
+            graphTitle(node.title, size: fonts.child, compactSize: fonts.childWrapped, weight: active ? .semibold : .regular)
                 .multilineTextAlignment(left ? .trailing : .leading)
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(width: labelWidth, alignment: left ? .trailing : .leading)
         return Button { open(node.target) } label: {
-            HStack(spacing: 8) {
-                if left { label }
+            HStack(spacing: 6) {
+                if left { Spacer(minLength: 0); label }
                 dot
-                if !left { label }
-            }.frame(height: 48).contentShape(Rectangle())
-                .background(active ? leaf.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 5))
+                if !left { label; Spacer(minLength: 0) }
+            }.frame(width: width, height: height)
+                .contentShape(Rectangle())
+                .background(active ? node.icon.color.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 5))
         }.buttonStyle(.plain)
         .onHover { inside in
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
@@ -381,83 +405,22 @@ private struct PeerEdge: Hashable {
     init(_ a: Int, _ b: Int) { first = min(a, b); second = max(a, b) }
 }
 
-private struct RelationLayout {
-    let width: CGFloat
-    let height: CGFloat
-    let center: CGPoint
-    let points: [CGPoint]
-    let narrow: Bool
-    private let radial: Bool
-
-    init(count: Int, width: CGFloat) {
-        self.width = width
-        narrow = width < 400
-        radial = width >= 560
-        let rows = (count + 1) / 2
-        if narrow {
-            height = CGFloat(count) * 57 + 65
-            center = CGPoint(x: 24, y: 27)
-            points = (0..<count).map { CGPoint(x: 53, y: 80 + CGFloat($0) * 57) }
-        } else if !radial {
-            height = 94 + CGFloat(rows) * 73
-            center = CGPoint(x: width / 2, y: 29)
-            points = (0..<count).map { i in
-                let side: CGFloat = i.isMultiple(of: 2) ? -1 : 1
-                return CGPoint(x: width / 2 + side * 37,
-                               y: 116 + CGFloat(i / 2) * 73 + (side > 0 ? 15 : 0))
-            }
-        } else {
-            let h = CGFloat(max(3, rows) - 1) * 76 + 112
-            height = h
-            center = CGPoint(x: width / 2, y: h / 2)
-            points = (0..<count).map { i in
-                let left = i < rows
-                let n = left ? rows : count - rows
-                let row = left ? i : i - rows
-                let y = CGFloat(2 * row - n + 1) * 38
-                let t = y / (h / 2 - 12)
-                let dx = max(82, width * 0.18 * sqrt(max(0.2, 1 - t * t)))
-                return CGPoint(x: width / 2 + (left ? -dx : dx), y: h / 2 + y)
-            }
-        }
-    }
-
-    func labelWidth(at point: CGPoint) -> CGFloat {
-        let space = narrow || point.x >= center.x ? width - point.x : point.x
-        return max(55, space - 29)
-    }
-
+private extension RelationGroupLayout {
     func peerLink(from a: CGPoint, to b: CGPoint) -> Path {
+        // Enter and leave on the icon side, keeping the dotted line outside the titles.
+        let laneA = a.x < rootPort.x ? rootPort.x - 7 : rootPort.x + 7
+        let laneB = b.x < rootPort.x ? rootPort.x - 7 : rootPort.x + 7
+        let midY = (a.y + b.y) / 2
+        let turn = min(10, abs(midY - a.y)) * (b.y >= a.y ? 1 : -1)
         var path = Path()
-        path.move(to: a)
-        if (a.x < center.x) == (b.x < center.x) {
-            // Take the dotted link inside the column, clear of intervening tiles and labels.
-            let left = a.x < center.x
-            let lane = narrow ? 7 : (left ? min(center.x - 8, max(a.x, b.x) + 29)
-                                         : max(center.x + 8, min(a.x, b.x) - 29))
-            let turn = min(20, abs(b.y - a.y) / 3) * (a.y < b.y ? 1 : -1)
-            path.addQuadCurve(to: CGPoint(x: lane, y: a.y + turn), control: CGPoint(x: lane, y: a.y))
-            path.addLine(to: CGPoint(x: lane, y: b.y - turn))
-            path.addQuadCurve(to: b, control: CGPoint(x: lane, y: b.y))
-        } else {
-            path.addLine(to: b)
-        }
-        return path
-    }
-
-    func branch(to point: CGPoint) -> Path {
-        var path = Path()
-        path.move(to: center)
-        if radial {
-            let shoulder = center.x + (point.x < center.x ? -1 : 1) * 60
-            let mid = (shoulder + point.x) / 2
-            path.addLine(to: CGPoint(x: shoulder, y: center.y))
-            path.addCurve(to: point, control1: CGPoint(x: mid, y: center.y), control2: CGPoint(x: mid, y: point.y))
-        } else {
-            let turn = min(23, abs(point.x - center.x) * 0.7)
-            path.addLine(to: CGPoint(x: center.x, y: point.y - turn))
-            path.addQuadCurve(to: point, control: CGPoint(x: center.x, y: point.y))
-        }
+        path.move(to: CGPoint(x: a.x + (a.x < rootPort.x ? 12 : -12), y: a.y))
+        path.addQuadCurve(to: CGPoint(x: laneA, y: a.y + turn),
+                          control: CGPoint(x: laneA, y: a.y))
+        path.addLine(to: CGPoint(x: laneA, y: midY))
+        path.addLine(to: CGPoint(x: laneB, y: midY))
+        path.addLine(to: CGPoint(x: laneB, y: b.y - turn))
+        path.addQuadCurve(to: CGPoint(x: b.x + (b.x < rootPort.x ? 12 : -12), y: b.y),
+                          control: CGPoint(x: laneB, y: b.y))
         return path
     }
 }

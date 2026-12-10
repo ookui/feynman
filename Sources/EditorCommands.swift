@@ -30,7 +30,7 @@ struct OverviewShortcutSetting: View {
     var body: some View {
         HStack {
             Text("Roadmap 快捷键")
-            TextField("Cmd+G", text: $draft).frame(width: 130)
+            TextField("Cmd+G", text: $draft).labelsHidden().frame(width: 130)
             Button("应用") { saved = draft }.disabled(OverviewShortcut(draft) == nil || draft == saved)
             Button("恢复默认") { saved = "Cmd+G"; draft = saved }
         }.onAppear { draft = saved }

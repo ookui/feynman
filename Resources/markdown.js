@@ -14,8 +14,8 @@ function replaceSelectedImage(fileName, body, start, raw, value) {
 }
 let imageAlignmentActions = [];
 function render(data) {
-  if(editor && data.editID===session.editID && data.file===session.file) return;
   ManualHighlight.useColor(data.highlightColor);
+  if(editor && data.editID===session.editID && data.file===session.file) return;
   editor?.destroy(); session=data;lastBody=data.body;
   editor=SimaEditor.create(host,{text:data.body,path:data.file,
     writeTableClipboard:(text,whole)=>webkit.messageHandlers.tableCopy.postMessage({id:data.editID,text,whole}),

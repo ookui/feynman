@@ -146,7 +146,7 @@ struct MainView: View {
                         Button { NSWorkspace.shared.activateFileViewerSelecting([p.url]) } label: { Image(systemName:"folder") }.help("在 Finder 中显示项目")
                         Button { if model.displayedEntry != nil { model.showEntryRelations.toggle() } else { model.inspect.toggle() } } label: { Image(systemName:"sidebar.right") }.help(model.isCompany && model.displayedEntry?.kind == .questions ? "显示判断栏与关系图" : "显示关联与出处")
                     }
-                    Button { model.dialog = .settings } label: { Label("AI 设置", systemImage:"gearshape").labelStyle(.titleAndIcon) }.buttonStyle(.borderless).fixedSize().help("设置 AI 研究服务与 CLI 路径")
+                    Button { model.dialog = .settings } label: { Label("Settings", systemImage:"gearshape").labelStyle(.titleAndIcon) }.buttonStyle(.borderless).fixedSize().help("Settings")
                 }.buttonStyle(ToolbarIconStyle()).foregroundStyle(leaf)
                     .padding(.leading, !sidebar && geometry.safeAreaInsets.top > 0 ? 82 : 14)
                     .padding(.trailing, 14).frame(height: 40)

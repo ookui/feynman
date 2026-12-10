@@ -18,3 +18,21 @@
 "Color…" = "Color…";
 "Highlight Color…" = "Highlight Color…";
 "Clear Highlight" = "Clear Highlight";
+
+"Relationship Graph Font Sizes" = "Relationship Graph Font Sizes";
+"Parent Node" = "Parent Node";
+"Parent Node · Long Title" = "Parent Node · Long Title";
+"Child Node" = "Child Node";
+"Child Node · Long Title" = "Child Node · Long Title";
+"Restore Default Font Sizes" = "Restore Default Font Sizes";
+"%lld pt" = "%lld pt";
+"Settings" = "Settings";
+"General" = "General";
+"Appearance" = "Appearance";
+"AI Research" = "AI Research";
+"Research Instructions" = "Research Instructions";
+"Additional Allowed Tools" = "Additional Allowed Tools";
+"Comma-separated rules" = "Comma-separated rules";
+"Editor" = "Editor";
+"Default Highlight Color" = "Default Highlight Color";
+"Done" = "Done";

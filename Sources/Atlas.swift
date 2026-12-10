@@ -152,7 +152,7 @@ struct StockChooser: View {
                 }.frame(height: 186)
             }
             if m.root == nil {
-                Button("选择工作目录…") { if let root = m.chooseFolder("选择工作目录") { m.setRoot(root) } }
+                WorkspaceSettingsButton(m: m)
             }
             if !message.isEmpty { Text(message).foregroundStyle(.red) }
             Divider()

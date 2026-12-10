@@ -57,8 +57,6 @@ const ManualHighlight = (() => {
       button.textContent = label;
       button.setAttribute('aria-pressed',String(key===preferred));
       button.onclick = () => {
-        preferred=key;
-        send({action:'highlightColor',color:key});
         dialog.close(); apply(key);
       };
       colors.append(button);
