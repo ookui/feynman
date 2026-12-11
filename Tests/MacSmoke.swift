@@ -51,6 +51,43 @@ import WebKit
             throw Failure("点击高亮未带回对应的出处")
         }
         print(result)
+        let search = try await web.evaluateJavaScript(#"""
+          (() => {
+            const word='炬光科技';
+            const body=[
+              '| 环节 | 炬光科技 |', '| --- | --- |',
+              '| 😀 | 炬光科技、炬光科技 |',
+              '| 光源 | A\\|B &amp; [**炬光科技**](company.md) |',
+              '', '| 企业 | 状态 |', '| --- | --- |', '| ==炬光科技== | 已记录 |',
+              '', '普通段落也有炬光科技。'
+            ].join('\n');
+            render({file:'questions/search.md',body,marks:[],scroll:0});
+            const table=article.querySelector('table');
+            const targets=[table.rows[0].cells[1],table.rows[1].cells[1],table.rows[1].cells[1],
+                           table.querySelector('td strong'),article.querySelectorAll('table')[1].rows[1].cells[0],
+                           article.querySelector('p')];
+            let start=-1;
+            for (const [i,target] of targets.entries()) {
+              start=body.indexOf(word,start+1);
+              revealSearchHit({start,length:word.length});
+              const ranges=Array.from(CSS.highlights.get('search-active') || []);
+              if (ranges.length!==1 || ranges[0].toString()!==word || !target.contains(ranges[0].startContainer) ||
+                  (i===2 && ranges[0].startOffset!==word.length+1)) return '命中位置错误：'+i;
+            }
+            performEditorCommand('edit.find');
+            const form=document.querySelector('#document-find'), input=form.querySelector('input');
+            input.value=word; input.dispatchEvent(new Event('input'));
+            for (const target of targets) {
+              const range=Array.from(CSS.highlights.get('document-find-active') || [])[0];
+              if (range?.toString()!==word || !target.contains(range.startContainer)) return '文档内查找位置错误';
+              form.requestSubmit();
+            }
+            form.querySelector('button:last-child').click();
+            if (CSS.highlights.has('document-find-active')) return '关闭查找后仍有高亮';
+            return true;
+          })()
+        """#)
+        guard search as? Bool == true else { throw Failure(String(describing:search)) }
         let manual = try await web.evaluateJavaScript(#"""
           (() => {
             const file='reports/base-v1.md', body='一段 **合约** 和[原文](feynman:other)。';
@@ -233,6 +270,27 @@ import WebKit
         """#)
         guard richHighlight as? Bool == true else { throw Failure(String(describing:richHighlight)) }
         print("富文本编辑通过：跨段高亮、保留链接、撤销重做、已选颜色和局部换色")
+        let richSearch = try await web.evaluateJavaScript(#"""
+          (() => {
+            const body='| 名称 | 事件 |\n|---|---|\n| [甲](目标) | &amp; **目标**、目标 |\n\n正文目标';
+            render({file:'table.md',editID:'table',editable:true,body,editOffset:0});
+            performEditorCommand('edit.find');
+            const form=document.querySelector('#document-find'), input=form.querySelector('input');
+            input.value='目标'; input.dispatchEvent(new Event('input'));
+            form.requestSubmit(); // The first source match is a link destination.
+            const current=()=>host.querySelector('mark.md-search-select');
+            if (current()?.textContent!=='目标' || !current().closest('td strong') ||
+                getComputedStyle(current()).backgroundColor==='rgba(0, 0, 0, 0)') return '表内加粗文字高亮错误';
+            form.requestSubmit();
+            if (current()?.textContent!=='目标' || !current().closest('td') || current().closest('strong')) return '表内重复词高亮错误';
+            form.requestSubmit();
+            if (!current()?.closest('p') || current().closest('td')) return '正文高亮错误';
+            form.querySelector('button:last-child').click();
+            return !host.querySelector('[data-editor-hit]') && editor.getText()===body;
+          })()
+        """#)
+        guard richSearch as? Bool == true else { throw Failure(String(describing:richSearch)) }
+        print("表格搜索通过：项目搜索跳转、阅读与编辑模式的文档内查找")
         try await checkGraphRedraw(web, resources: resources)
         if CommandLine.arguments.contains("--terminal") {
             let root=fm.temporaryDirectory.appendingPathComponent("Feynman-Smoke-" + UUID().uuidString)

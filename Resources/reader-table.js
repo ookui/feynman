@@ -134,6 +134,58 @@ function prepareTable(table, raw, start, end, ordinal) {
   }
 }
 
+// Search offsets refer to Markdown. Restrict the lookup to the source cell so
+// renderer-inserted newlines and repeated values in other rows cannot shift it.
+function tableSearchResult(holder, hit) {
+  const {model}=tableSources.get(holder), table=holder.querySelector('table');
+  const from=hit.start-sourceBlocks.get(holder).start, to=from+hit.length;
+  for (const row of table.rows) {
+    for (const cell of row.cells) {
+      const source=model.rows[row.rowIndex]?.[cell.cellIndex];
+      if (source?.start==null || from<source.start || to>source.end) continue;
+      const raw=source.text, text=cell.textContent;
+      let start=from-source.start, end=to-source.start;
+      if (raw!==text) {
+        // Probe the same inline parser with boundary markers. This accounts for
+        // emphasis, links, entities and escaped pipes without touching the live DOM.
+        let marker='\uE000';
+        while (raw.includes(marker) || text.includes(marker)) marker+='\uE000';
+        const probe=raw.slice(0,start)+marker+raw.slice(start,end)+marker+raw.slice(end);
+        const rendered=renderTableInline(probe).textContent.split(marker);
+        if (rendered.length!==3) return {target:cell};
+        if (rendered.join('')!==text) {
+          // Extended Markdown can use a different renderer in the reading view.
+          const base=sourceBlocks.get(holder).start;
+          return {target:cell,range:blockSearchRange(cell,{start:base+source.start,end:base+source.end},hit)};
+        }
+        start=rendered[0].length;
+        end=start+rendered[1].length;
+      }
+      const walker=document.createTreeWalker(cell,NodeFilter.SHOW_TEXT);
+      const range=document.createRange();
+      let offset=0;
+      while (walker.nextNode()) {
+        const node=walker.currentNode, next=offset+node.length;
+        if (offset<=start && start<next) range.setStart(node,start-offset);
+        if (offset<end && end<=next && end>start) {
+          range.setEnd(node,end-offset);
+          return {target:cell,range};
+        }
+        offset=next;
+      }
+      return {target:cell};
+    }
+  }
+}
+
+function renderTableInline(source) {
+  const lexer = new marked.Lexer();
+  lexer.tokens.links = documentLinks;
+  const fragment = sanitize(marked.Parser.parseInline(lexer.inlineTokens(source.replace(/\\\|/g,'|'))));
+  removeDeletedLinks(fragment,state);
+  return fragment;
+}
+
 function openTableBlock(original, span, offset, cell) {
   const {model,ordinal} = tableSources.get(original);
   const holder = document.createElement('div');
@@ -155,13 +207,7 @@ function openTableBlock(original, span, offset, cell) {
       tableWidths.set(ordinal,widths);
       applyTableWidths(original.querySelector('table'),widths);
     },
-    renderInline:source => {
-      const lexer = new marked.Lexer();
-      lexer.tokens.links = documentLinks;
-      const fragment = sanitize(marked.Parser.parseInline(lexer.inlineTokens(source.replace(/\\\|/g,'|'))));
-      removeDeletedLinks(fragment,state);
-      return fragment;
-    },
+    renderInline:renderTableInline,
     selection:(start,end) => { edit.caret = end; edit.range = [start,end]; },
     openLink:href => send({action:'link',href}),
     change:(raw, position) => {

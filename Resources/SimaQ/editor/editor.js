@@ -533,12 +533,26 @@
     }
     // Build source positions only on demand. Markdown punctuation and link targets have no visible glyph.
     function mapNodes(b) {
-      const raw=ManualHighlight.visibleSource(text.slice(b.start,b.end)), result=[];
-      let cursor=b.type==='yaml' ? (raw.match(/^[^\r\n]*(?:\r\n|\r|\n)/)?.[0].length || 0) : 0;
-      const walker=document.createTreeWalker(b.node,NodeFilter.SHOW_TEXT);
+      const source=text.slice(b.start,b.end);
+      if (b.table) {
+        const model=window.SimaTables.parse(source), result=[];
+        for (const view of b.node.querySelectorAll('.sima-table-cell-view')) {
+          const {row,column}=view.closest('[data-row]').dataset;
+          const cell=model?.rows[row]?.[column];
+          if (cell?.start!=null) result.push(...mapTextNodes(view,cell.text,cell.start));
+        }
+        return result;
+      }
+      return mapTextNodes(b.node,source,0,b);
+    }
+    function mapTextNodes(root,source,base,b) {
+      const projection=b ? null : ManualHighlight.textProjection(source);
+      const raw=projection?.text ?? ManualHighlight.visibleSource(source), result=[];
+      let cursor=b?.type==='yaml' ? (raw.match(/^[^\r\n]*(?:\r\n|\r|\n)/)?.[0].length || 0) : 0;
+      const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
       while(walker.nextNode()) {
         const node=walker.currentNode, parent=node.parentElement;
-        if (active?.owner===b && mirror?.contains(node)) {cursor=active.end-b.start;continue;}
+        if (b && active?.owner===b && mirror?.contains(node)) {cursor=active.end-b.start;continue;}
         if(parent.closest('button,textarea,.sima-image-caption,.sima-text-mirror,.sima-marker-measure,.sima-table-toolbar,svg,math'))continue;
         const str=node.data;
         // Markdown-it inserts formatting newlines between block elements.
@@ -553,7 +567,10 @@
           for(let i=0;i<str.length;i++){const k=raw.indexOf(str[i],at);if(k<0){positions=[];break;}positions.push(k);at=k+1;}
           if(positions.length)positions.push(at);
         }
-        if(positions.length){result.push({node,positions});cursor=positions.at(-1);}
+        if(positions.length){
+          cursor=positions.at(-1);
+          result.push({node,positions:projection ? positions.map(at=>base+projection.offset(at)) : positions});
+        }
         if(parent.tagName==='A' && !node.nextSibling && raw.startsWith('](',cursor)){
           const end=raw.indexOf(')',cursor+2);if(end>=0)cursor=end+1;
         }

@@ -22,9 +22,7 @@ function sourcePoint(node, offset, strict=false) {
   return strict ? null : span.start;
 }
 function performEditorCommand(command) {
-  if(command==='edit.find'){
-    showDocumentFind((query,dir)=>{window.find(query,false,dir<0,true,false,false,false);},()=>{});return;
-  }
+  if(command==='edit.find') return showReaderFind();
   if(!state?.editable)return;
   if(activeBlock?.grid && command.startsWith('table.') && command!=='table.insert'){
     activeBlock.grid.action(command.slice(6));return;
@@ -141,26 +139,62 @@ document.addEventListener('keydown', event => {
   if (event.metaKey && !event.shiftKey && !event.altKey && !event.isComposing && event.key.toLowerCase() === 'v') pasteAtReadingPosition(event);
 });
 
+function showReaderFind() {
+  let lastIndex, term='', matches=[], current=-1;
+  showDocumentFind((query,dir)=>{
+    CSS.highlights?.delete('document-find-active');
+    if (activeBlock) { window.find(query,false,dir<0,true,false,false,false); return; }
+    if (!dir || lastIndex!==index || query!==term) {
+      const literal=new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'giu');
+      matches=Array.from(index.text.matchAll(literal),m=>({start:m.index,end:m.index+m[0].length}));
+      lastIndex=index; term=query; current=-1;
+    }
+    if (!matches.length) return;
+    current=current<0 ? (dir<0 ? matches.length-1 : 0) : (current+dir+matches.length)%matches.length;
+    const {start,end}=matches[current];
+    const first=index.spans.find(s=>s.start<=start && start<s.end);
+    const last=index.spans.find(s=>s.start<end && end<=s.end);
+    if (first?.element.nodeType===Node.TEXT_NODE && last?.element.nodeType===Node.TEXT_NODE) {
+      const range=document.createRange();
+      range.setStart(first.element,start-first.start);
+      range.setEnd(last.element,end-last.start);
+      first.element.parentElement.scrollIntoView({block:'center',inline:'nearest'});
+      CSS.highlights.set('document-find-active',new Highlight(range));
+    }
+  },()=>CSS.highlights?.delete('document-find-active'));
+}
+
+function blockSearchRange(target, span, hit) {
+  const walker=document.createTreeWalker(target,NodeFilter.SHOW_TEXT);
+  const raw=state.body.slice(span.start,span.end);
+  let cursor=0, first,last;
+  while(walker.nextNode()){
+    const node=walker.currentNode, local=raw.indexOf(node.data,cursor);
+    if(local<0)continue;
+    cursor=local+node.length;
+    const start=span.start+local;
+    if(!first && start+node.length>hit.start && start<hit.start+hit.length)first=[node,Math.max(0,hit.start-start)];
+    if(first && start<hit.start+hit.length)last=[node,Math.min(node.length,hit.start+hit.length-start)];
+  }
+  if(first && last){
+    const range=document.createRange();range.setStart(...first);range.setEnd(...last);
+    return range;
+  }
+}
+
 function revealSearchHit(hit) {
   CSS.highlights?.delete('search-active');
   if (!hit) { window.scrollTo(0, 0); return; }
-  const target=mappedBlocks(true).filter(el=>{
+  const block=mappedBlocks(true).filter(el=>{
     const span=editableSpan(el);
     return span && span.start<=hit.start && span.end>=hit.start;
   }).at(-1);
-  if(!target)return;
-  const walker=document.createTreeWalker(target,NodeFilter.SHOW_TEXT);
-  let cursor=editableSpan(target).start, first,last;
-  while(walker.nextNode()){
-    const node=walker.currentNode, start=state.body.indexOf(node.data,cursor);
-    if(start<0)continue;
-    cursor=start+node.length;
-    if(!first && cursor>hit.start && start<hit.start+hit.length)first=[node,Math.max(0,hit.start-start)];
-    if(first && start<hit.start+hit.length)last=[node,Math.min(node.length,hit.start+hit.length-start)];
-  }
-  target.scrollIntoView({block:'center'});
-  if(first && last){
-    const range=document.createRange();range.setStart(...first);range.setEnd(...last);
+  if (!block) return;
+  const cell=tableSources.has(block) && tableSearchResult(block,hit);
+  const target=cell?.target || block;
+  const range=cell ? cell.range : blockSearchRange(block,editableSpan(block),hit);
+  target.scrollIntoView({block:'center',inline:'nearest'});
+  if (range) {
     if(window.Highlight)CSS.highlights.set('search-active',new Highlight(range));
     const rect=range.getBoundingClientRect();
     if(rect.height)scrollBy(0,rect.top-innerHeight*.35);

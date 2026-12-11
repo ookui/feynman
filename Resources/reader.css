@@ -61,6 +61,7 @@ article img.selected-image{outline:2px solid #809ac3;outline-offset:1px}
 
 #image-source:focus-visible{outline:2px solid #597ba9;background:#fff;text-overflow:clip}
 ::highlight(search-active){color:#312713;background:#f2cb72}
+::highlight(document-find-active){color:#312713;background:#f2cb72}
 
 #doc img[data-align] { display: block; }
 #doc img[data-align="left"] { margin-inline: 0 auto; }
