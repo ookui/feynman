@@ -247,6 +247,9 @@ enum Dialog: Identifiable {
     var generation = 0
     var refreshing = false
     var lastSignature: String?
+    private var noteRefresh: Task<Void, Never>?
+    private var repeatNoteRefresh = false
+    var noteRefreshPending: Bool { noteRefresh != nil }
     private let preferences = UserDefaults.standard
     private let linkConfiguration: URLSessionConfiguration
     init(linkConfiguration: URLSessionConfiguration = .ephemeral, initialRoot: URL? = nil) {
@@ -379,22 +382,63 @@ enum Dialog: Identifiable {
         if case .entry(let id) = p, let e = snapshot.resolve(id) { expanded.insert(e.kind.rawValue) }
     }
     func refresh() {
+        noteRefresh?.cancel()
+        noteRefresh = nil
+        repeatNoteRefresh = false
+        refresh(using: nil)
+    }
+
+    // Autosave has already checked the file version and written the draft.
+    // Parse links and images off the main thread, with at most one scan in
+    // flight. If another save arrives, discard the older snapshot and rescan.
+    func scheduleNoteRefresh() {
+        guard let p = project else { return }
+        if noteRefreshPending { repeatNoteRefresh = true; return }
+        let token = generation
+        noteRefresh = Task { [weak self, snapshot] in
+            guard !Task.isCancelled else { return }
+            let result = await Task.detached(priority: .utility) {
+                let stamp = Self.signature(p.url, stock: p.info.stock != nil)
+                return (stamp, try Files.scan(p.url, reusing: snapshot))
+            }.result
+            guard !Task.isCancelled, let self else { return }
+            self.noteRefresh = nil
+            guard self.generation == token, self.project?.url == p.url else { return }
+            if self.repeatNoteRefresh {
+                self.repeatNoteRefresh = false
+                self.scheduleNoteRefresh()
+                return
+            }
+            switch result {
+            case .success(let (stamp, loaded)):
+                self.lastSignature = stamp
+                self.applyFileChanges(loaded)
+            case .failure(let error):
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func refresh(using loaded: Snapshot?) {
+        var prepared = loaded
         if let active = project, active.info.stock != nil, !fm.fileExists(atPath: active.url.path) {
             refreshProjects()
             guard let relocated = stocks.first(where: { $0.id == active.id }) else {
                 notice = "公司目录已移走。"; return
             }
             project = relocated
+            prepared = nil
         }
         guard let project else { refreshProjects(); return }
         attempt {
             if project.info.stock != nil {
                 let (book, raw) = try StockFiles.load(project)
                 if raw != stockBookOriginal { stockBook = book; stockBookOriginal = raw }
-            } else {
+            } else if fm.fileExists(atPath: project.url.appendingPathComponent("annotations").path) {
                 try Files.upgradeLegacySelections(in: project.url)
+                prepared = nil
             }
-            snapshot = try Files.scan(project.url)
+            snapshot = try prepared ?? Files.scan(project.url, reusing: snapshot)
             if snapshot.entries.contains(where: snapshot.hasNestedParent) {
                 try Files.flattenLegacyParents(in: project.url)
                 snapshot = try Files.scan(project.url)
@@ -416,21 +460,26 @@ enum Dialog: Identifiable {
             revision += 1
         }
     }
+    private func applyFileChanges(_ loaded: Snapshot?) {
+        let known = Set(snapshot.entries.map(\.kind))
+        refresh(using: loaded)
+        for k in Set(snapshot.entries.map(\.kind)).subtracting(known) { expanded.insert(k.rawValue) }
+        if !valid(place) { go(.overview) }
+    }
     // Poll lightweight file metadata off the UI thread; only reread documents after a change.
     func poll() {
-        guard let p = project, !refreshing else { return }
+        guard let p = project, !refreshing, !noteRefreshPending else { return }
         refreshing = true
-        let token = generation
+        let token = generation, version = revision
         DispatchQueue.global(qos: .utility).async {
             let stamp = Self.signature(p.url, stock: p.info.stock != nil)
             DispatchQueue.main.async {
                 self.refreshing = false
-                guard token == self.generation, self.lastSignature != stamp else { return }
+                guard token == self.generation, version == self.revision, !self.noteRefreshPending,
+                      self.lastSignature != stamp else { return }
+                if self.inlineNote != nil { self.scheduleNoteRefresh(); return }
                 self.lastSignature = stamp
-                let known = Set(self.snapshot.entries.map(\.kind))
-                self.refresh()
-                for k in Set(self.snapshot.entries.map(\.kind)).subtracting(known) { self.expanded.insert(k.rawValue) }
-                if !self.valid(self.place) { self.go(.overview) }
+                self.applyFileChanges(nil)
             }
         }
     }

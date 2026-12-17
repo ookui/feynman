@@ -181,6 +181,20 @@ import Foundation
         try must(try Files.contents(Files.child(project.url, report)) == previousReport, "报告原版和出处保留")
         try must(try Files.contents(Files.child(project.url, "reports/base-v2.md"))?.hasSuffix("## 修订稿\n\n正文。\n") == true, "报告全文自动存新版本")
         try must((try? reportTarget.save("过期修订", in:project)) == nil, "并发报告修订不会覆盖新版本")
+        let linked = try Files.create(root, title: "增量索引", intent: "")
+        let memo = try Files.child(linked.url, "memo.md")
+        let firstBody = "![图](assets/a.svg)\n\n[引用](https://example.org/a)"
+        try Files.save(memo, firstBody, expected: "")
+        let first = try Files.scan(linked.url)
+        var reference = Entry(kind: .references, title: "来源")
+        reference.assets = ["https://example.org/a"]
+        try Files.write(reference, in: linked.url)
+        let second = try Files.scan(linked.url, reusing: first)
+        try must(second.citations[reference.id]?.contains("memo.md") == true, "正文未改变时新增来源仍要建立反向引用")
+        try Files.save(memo, firstBody.replacingOccurrences(of: "/a", with: "/b"), expected: firstBody)
+        let third = try Files.scan(linked.url, reusing: second)
+        try must(third.inlineImages["memo.md"] == ["project:assets/b.svg"] && third.citations[reference.id]?.contains("memo.md") != true,
+                 "等长正文修改应更新图片并清除旧引用")
         if CommandLine.arguments.count == 2 {
             let source=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
             let before=try Files.contents(Files.child(source,"questions.md"))

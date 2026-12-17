@@ -8,7 +8,36 @@ import AppKit
     let project: ProjectAt
     var entry: Entry?
     var original: String?
-    var text: String
+    // WebKit offsets are UTF-16. Keep edits in that representation and only
+    // materialize a Swift value when a reader, clipboard action or save needs it.
+    private let buffer: NSMutableString
+    private var snapshot: String?
+    var text: String {
+        get {
+            if let snapshot { return snapshot }
+            let value = buffer as String
+            snapshot = value
+            return value
+        }
+        set {
+            buffer.setString(newValue)
+            snapshot = newValue
+        }
+    }
+
+    func replaceText(start: Int, length: Int, with value: String) -> Bool {
+        let count = buffer.length
+        guard start >= 0, length >= 0, start <= count, length <= count - start else { return false }
+        // A UTF-16 offset may split a grapheme (e.g. during IME input), but
+        // neither boundary may separate the two halves of a surrogate pair.
+        func isBoundary(_ offset: Int) -> Bool {
+            offset == count || !CFStringIsSurrogateLowCharacter(buffer.character(at: offset))
+        }
+        guard isBoundary(start), isBoundary(start + length) else { return false }
+        buffer.replaceCharacters(in: NSRange(location: start, length: length), with: value)
+        snapshot = nil
+        return true
+    }
     @Published var title: String
     var caret: Int
     enum Mode { case paragraph, title, document, rich }
@@ -32,8 +61,10 @@ import AppKit
         self.cloudCopies = cloudCopies
         title = entry?.title ?? ""
         let body = Document(original ?? "").body
-        text = append.isEmpty ? body : body + (body.isEmpty ? "" : "\n\n") + append + "\n"
-        caret = append.isEmpty ? min(max(0, offset), (body as NSString).length) : (text as NSString).length
+        let initial = append.isEmpty ? body : body + (body.isEmpty ? "" : "\n\n") + append + "\n"
+        buffer = NSMutableString(string: initial)
+        snapshot = initial
+        caret = append.isEmpty ? min(max(0, offset), buffer.length) : buffer.length
         self.mode = mode
     }
     var needsReview: Bool { diskVersion != nil || !cloudCopies.isEmpty }
@@ -65,16 +96,17 @@ extension Workspace {
         note.autosave = Task { [weak self, weak note] in
             try? await Task.sleep(for: .milliseconds(800))
             guard !Task.isCancelled, let self, let note, self.inlineNote === note else { return }
-            _ = self.saveInlineNote(note)
+            _ = self.saveInlineNote(note, autosaving: true)
         }
     }
 
-    private func saveInlineNote(_ note: InlineNoteDraft, reviewed: Bool = false) -> Bool {
+    private func saveInlineNote(_ note: InlineNoteDraft, reviewed: Bool = false, autosaving: Bool = false) -> Bool {
         do {
             guard canEditNote(note.path) else { throw Failure("引用资料为只读。") }
             if note.needsReview && !reviewed { return false }
             let expected = reviewed ? note.diskVersion ?? note.original : note.original
-            if note.text == Document(expected ?? "").body, note.entry.map({ $0.title == note.title.clean }) ?? true,
+            let document = Document(expected ?? "")
+            if note.text == document.body, note.entry.map({ $0.title == note.title.clean }) ?? true,
                !note.needsReview { return true }
             if let prior = note.entry {
                 guard !note.title.clean.isEmpty else { throw Failure("请填写标题。") }
@@ -85,7 +117,7 @@ extension Workspace {
                 note.original = try Files.write(item, in: note.project.url)
                 note.entry = item
             } else {
-                let contents = Document(expected ?? "").header + note.text
+                let contents = document.header + note.text
                 try Files.save(note.url, contents, expected: expected)
                 note.original = contents
             }
@@ -94,8 +126,8 @@ extension Workspace {
                 note.cloudCopies = []
                 note.diskVersion = nil
             }
-            note.status = ""
-            refresh()
+            if !note.status.isEmpty { note.status = "" }
+            if autosaving { scheduleNoteRefresh() } else { refresh() }
             return true
         } catch {
             note.status = error.localizedDescription
@@ -108,6 +140,8 @@ extension Workspace {
         guard let note = inlineNote else { return true }
         note.autosave?.cancel()
         guard saveInlineNote(note, reviewed: reviewed) else { return false }
+        // A completed autosave may still be indexing when the user switches pages.
+        if noteRefreshPending { refresh() }
         readingPosition = (note.path, note.caret)
         inlineNote = nil
         return true

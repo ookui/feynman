@@ -1,5 +1,5 @@
 'use strict';
-let editor, session, lastBody;
+let editor, session;
 const host=document.querySelector('#editor');
 function send(note) { webkit.messageHandlers.reader.postMessage({...note,file:session.file,id:session.editID}); }
 function assetURL(path) {
@@ -16,8 +16,10 @@ let imageAlignmentActions = [];
 function render(data) {
   ManualHighlight.useColor(data.highlightColor);
   if(editor && data.editID===session.editID && data.file===session.file) return;
-  editor?.destroy(); session=data;lastBody=data.body;
+  editor?.destroy(); session=data;
   editor=SimaEditor.create(host,{text:data.body,path:data.file,
+    initialSelection:data.initialCommand === 'image.source' ? null :
+      {start:data.editOffset || 0, length:data.selectionLength || 0, viewportY:data.viewportY},
     writeTableClipboard:(text,whole)=>webkit.messageHandlers.tableCopy.postMessage({id:data.editID,text,whole}),
     onPasteMedia:()=>webkit.messageHandlers.notePaste.postMessage({id:data.editID, mediaOriginals:true}),
     onAsset:async file=>(await importMedia(file,data.file)).markdown,
@@ -28,19 +30,11 @@ function render(data) {
       send({action:'imageMenu', src:image.src, title:image.alt, raw:range.raw, start:range.start,
             body:editor.getText(), x:point.x, y:point.y});
     },
-    onChange(){
-      const next=editor.getText();
-      let start=0,oldEnd=lastBody.length,end=next.length;
-      while(start<oldEnd && start<end && lastBody[start]===next[start])start++;
-      while(oldEnd>start && end>start && lastBody[oldEnd-1]===next[end-1]){oldEnd--;end--;}
-      send({action:'change',start,length:oldEnd-start,value:next.slice(start,end),caret:end,composing:host.querySelector('.sima-composing')!=null});
-      lastBody=next;
-    }
+    onChange(change){ send({action:'change', ...change}); }
   });
   if (data.initialCommand === 'image.source') {
     editor.selectImageAt(data.editOffset || 0, data.viewportY);
   } else {
-    editor.locate(data.editOffset || 0, data.selectionLength || 0, data.viewportY);
     if (data.initialInsertion) editor.action(data.initialCommand === 'insertMedia' ? 'insertMedia' : 'insertText', data.initialInsertion);
     else if (data.initialCommand) performEditorCommand(data.initialCommand);
   }

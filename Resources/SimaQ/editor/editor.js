@@ -17,6 +17,10 @@
     let from = 0, oldEnd = before.length, newEnd = after.length;
     while (from < oldEnd && from < newEnd && before[from] === after[from]) from++;
     while (oldEnd > from && newEnd > from && before[oldEnd-1] === after[newEnd-1]) {oldEnd--; newEnd--;}
+    // Two emoji can share a surrogate. Send complete UTF-16 pairs through WebKit.
+    const splitsPair = i => i > 0 && /[\uD800-\uDBFF]/.test(before[i-1]) && /[\uDC00-\uDFFF]/.test(before[i]);
+    if (splitsPair(from)) from--;
+    if (splitsPair(oldEnd)) {oldEnd++; newEnd++;}
     return {from, oldEnd, inserted:after.slice(from, newEnd)};
   }
   // Token ranges distinguish real list items from lookalike lines in code blocks.
@@ -82,6 +86,7 @@
     const folderName = (options.path?.split('/').at(-2) || options.workspaceName || '').toLowerCase();
     let focusMode = false, typewriter = false, selection = {anchor:0, head:0};
     let blocks = [], active = null, activeTable = null, field = null, mirror = null;
+    const blockByNode = new WeakMap();
     let chooser = null, outlineJump = null;
     let composing = false, destroyed = false, pendingActions = [], pendingScroll = null;
     let tableWidths = [];
@@ -125,8 +130,7 @@
       pick(after.anchor,after.head);
       hits=[];currentHit=null;
       filePreview?.refresh();
-      mathView?.schedule(120);
-      options.onChange?.();
+      options.onChange?.({start:from,length:to-from,value:inserted,caret:selection.head,composing});
     }
     function readField() {
       if (!field || !active) return;
@@ -156,10 +160,10 @@
       return blocks.find(b=>n>=b.start && n<=b.end) || blocks.find(b=>b.start>n) || blocks.at(-1);
     }
     let outlineText, outlineItems=[], parsedBlocks=[];
-    const mathView=options.literal ? null : window.SimaMath?.preview(doc,parseBlocks);
+    const mathView=options.literal ? null : window.SimaMath?.preview(doc,parseBlocks,node=>blockByNode.get(node)?.start);
     function parseBlocks() {
       if (outlineText===text) return parsedBlocks;
-      const parsed=window.SimaRender.parse(text);
+      const parsed=window.SimaRender.parse(text,parsedBlocks);
       parsedBlocks=parsed;
       outlineText=text;
       outlineItems=parsed.filter(b=>b.level).map(b=>({start:b.start,level:b.level,title:b.title}));
@@ -191,7 +195,6 @@
       }
       return list;
     }
-    function stamp(b) {b.node.dataset.start=b.start;b.node.dataset.end=b.end;}
     function alignListMarker() {
       const measure=active?.markerMeasure;
       if (!measure?.isConnected) return;
@@ -321,21 +324,26 @@
         undo.at(-1).widths={ordinal,before:[...meta.widthsBefore],after:[...meta.widthsAfter]};
       }
       shiftBlock(b,next.length-prior.length);
+      // A cell previews its Markdown on blur (see focusout). Structural
+      // commands also redraw the table while focus can stay inside it.
+      if (meta.kind!=='input') mathView?.schedule();
     }
     function shiftBlock(b, delta) {
       b.lineBounds=null;
       if(!delta) return;
-      b.end+=delta;stamp(b);
+      b.end+=delta;
       if(source)return;
-      for(const other of blocks.slice(blocks.indexOf(b)+1)) {
-        other.start+=delta;other.end+=delta;stamp(other);
+      // Keep positions in the model. Updating two attributes on every following
+      // DOM node per keystroke used to invalidate layout across the document.
+      for(let i=blocks.indexOf(b)+1;i<blocks.length;i++) {
+        blocks[i].start+=delta;blocks[i].end+=delta;
       }
     }
     function makeBlock(b) {
       const node=element('div','sima-block');b.node=node;
       node.dataset.kind=b.type;
       if (b.documentTitle) node.dataset.documentTitle = '';
-      stamp(b);
+      blockByNode.set(node,b);
       return node;
     }
     function yamlButton(b, preview) {
@@ -488,7 +496,8 @@
       const raw=text.slice(active.start,active.end), before=normalize(raw);
       const d=difference(before,field.value);
       if(d.from===d.oldEnd && !d.inserted){readField();return;}
-      const l=rawOffset(raw,d.from),r=rawOffset(raw,d.oldEnd),ins=d.inserted.replace(/\n/g,eol(raw.includes('\n')?raw:text));
+      const l=rawOffset(raw,d.from),r=rawOffset(raw,d.oldEnd);
+      const ins=d.inserted.includes('\n') ? d.inserted.replace(/\n/g,eol(raw.includes('\n')?raw:text)) : d.inserted;
       const next=raw.slice(0,l)+ins+raw.slice(r);
       let a=active.start+rawOffset(next,field.selectionStart),b=active.start+rawOffset(next,field.selectionEnd);
       if(field.selectionDirection==='backward')[a,b]=[b,a];
@@ -501,6 +510,9 @@
       const delta=next.length-raw.length;
       if (active.owner) active.end+=delta;
       shiftBlock(active.owner ?? active,delta);paintInput();
+      // The active field displays Markdown source. Only formula edits can
+      // affect TeX labels in other blocks before finishBlock/draw runs.
+      if (!source && ((active.owner ?? active).formulas?.length || /[$\\]/.test(next))) mathView?.schedule(250);
       if(!source && (d.inserted.includes('\n') || before.slice(d.from,d.oldEnd).includes('\n'))) {
         const parsed=unpack(), focusBlock=parsed.find(v=>selection.head>=v.start&&selection.head<=v.end);
         if(focusBlock && (focusBlock.start!==active.start || focusBlock.end!==active.end || focusBlock.type==='table')) draw(true,true);
@@ -511,7 +523,7 @@
       const el=node?.nodeType===1?node:node?.parentElement;
       const wrapper=el?.closest('.sima-block');
       if(!wrapper || !doc.contains(wrapper))return null;
-      let b=blocks.find(x=>x.node===wrapper);
+      let b=blockByNode.get(wrapper);
       if(!b)return null;
       b=listParagraph(b,el.closest('[data-list-lines]')) ?? b;
       if(el.closest('textarea'))return b.start;
@@ -1105,7 +1117,7 @@
         e.clientX>=r.left && e.clientX<=r.right && e.clientY>=r.top && e.clientY<=r.bottom);
     }
     function imageEnd(grip) {
-      const box = grip.closest('.sima-block'), block = blocks.find(b => b.node === box);
+      const box = grip.closest('.sima-block'), block = blockByNode.get(box);
       if (!block) return null;
       const raw = text.slice(block.start, block.end), offset = Number(grip.dataset.offset);
       const cell = grip.closest('[data-row][data-column]');
@@ -1116,7 +1128,7 @@
     }
     function editImageSource(frame, top) {
       const grip = frame.querySelector('.sima-image-grip'), img = frame.querySelector('img');
-      const block = blocks.find(b => b.node === frame.closest('.sima-block'));
+      const block = blockByNode.get(frame.closest('.sima-block'));
       const imageSyntaxEnd = imageEnd(grip);
       if (!block || imageSyntaxEnd == null) return;
       const end = imageSyntaxEnd + window.SimaRender.imageLayout.exec(text.slice(imageSyntaxEnd))[0].length;
@@ -1390,13 +1402,15 @@
       }
       active.preedit.textContent=e.data;
     });
+    // Cell and caption handlers commit at the target. Clear the IME flag
+    // during capture so their final change also schedules a native autosave.
     on(viewport,'compositionend',e=>{
       active?.preedit?.remove();
       if (active) active.preedit=null;
       composing=false;viewport.classList.remove('sima-composing');if(e.target===field)inputChange();
       const commands=pendingActions;pendingActions=[];
       queueMicrotask(()=>{if(!destroyed)commands.forEach(f=>f());});
-    });
+    },{capture:true});
     on(viewport,'input',e=>{if(e.target===field && !e.isComposing)inputChange();});
     on(viewport,'select',e=>{
       if(e.target!==field || composing) return;
@@ -1437,7 +1451,7 @@
       const link=e.target.closest('a[href]');
       if(link){e.preventDefault();options.onLink?.(link.dataset.link||link.getAttribute('href'),{wiki:link.hasAttribute('data-wiki'),newTab:e.metaKey||e.ctrlKey});return;}
       if(composing || e.target.closest('textarea,button,details.sima-svg-preview,.sima-table-block,.sima-text-pair') || searchWhitespace(e))return;
-      const box=e.target.closest('.sima-block'),b=blocks.find(item=>item.node===box);
+      const box=e.target.closest('.sima-block'),b=blockByNode.get(box);
       if(!b)return;
       if(b.type==='yaml' && !e.target.closest('.md-meta-block')) return;
       if(e.target.matches('input[type=checkbox]')){
@@ -1655,8 +1669,9 @@
       if (!files.length) return;
       e.preventDefault();
       e.stopPropagation();
-      const at = dropOffset(e.clientX, e.clientY);
-      void insertFiles(files,at,at,{preview:true, separateParagraph:!!e.target.closest('.sima-end-entry')});
+      const atEnd = !!e.target.closest('.sima-end-entry');
+      const at = atEnd ? text.length : dropOffset(e.clientX, e.clientY);
+      void insertFiles(files,at,at,{preview:true, separateParagraph:atEnd});
     },{capture:true});
     on(viewport,'paste',e=>{
       if (composing || e.defaultPrevented || e.target === imageCaption || !options.onAsset) return;
@@ -1728,7 +1743,11 @@
     },{capture:true});
     on(window,'blur',clearTextDrag);
     on(doc,'focusout',e=>{if(e.target.matches('.sima-table-cell-input')) mathView?.schedule();});
-    draw(false);syncVisible();
+    syncVisible();
+    if (options.initialSelection) {
+      const {start,length,viewportY}=options.initialSelection;
+      locate(start,length,viewportY);
+    } else draw(false);
     if (options.literal) filePreview = window.SimaFilePreview?.mount(viewport, {
       path:options.path, getText:()=>text, locate,
       replace:next=>replace(0,text.length,next,0)

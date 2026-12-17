@@ -95,7 +95,19 @@ struct Reader: NSViewRepresentable {
                               editable: editable, doubleClickDelay: NSEvent.doubleClickInterval * 1000,
                               highlightColor: highlightColor,
                               kinds: model.project?.info.stock == nil ? nil : Kind.companyKinds.filter { $0 != .references }.map(\.rawValue))
-        if bridge.data?.file != path || bridge.data?.editID != data.editID { bridge.attachmentImports.removeAll() }
+        if bridge.data?.file != path || bridge.data?.editID != data.editID {
+            bridge.attachmentImports.removeAll()
+        } else if bridge.ready, rich, let note {
+            // markdown.js owns this session's text and ignores repeat renders.
+            // Keep the native snapshot current without echoing the document.
+            let colorChanged = bridge.data?.highlightColor != highlightColor
+            bridge.data = data
+            if colorChanged {
+                web.callAsyncJavaScript("if (session?.editID === id) ManualHighlight.useColor(color)",
+                    arguments: ["id": note.id.uuidString, "color": highlightColor], in: nil, in: .page, completionHandler: nil)
+            }
+            return
+        }
         if bridge.data != data { bridge.data = data; bridge.render(web) }
     }
     static func dismantleNSView(_ web: WKWebView, coordinator: Bridge) {
@@ -322,11 +334,12 @@ struct Reader: NSViewRepresentable {
                 guard (try? model.text(path)).map({ Document($0).body }) == data?.body else { model.refresh(); return }
                 model.beginInlineNote(path, offset: offset, mode: .paragraph)
             case "change", "endParagraph":
-                guard data?.editable != false, model.canEditNote(path), let note = model.inlineNote, note.path == path, m["id"] as? String == note.id.uuidString else { return }
+                // Editing was authorized when the session opened. Revalidate
+                // on save, keeping filesystem lookups out of the input path.
+                guard data?.editable == true, let note = model.inlineNote, note.path == path,
+                      data?.editID == note.id, m["id"] as? String == note.id.uuidString else { return }
                 if let start = m["start"] as? Int, let length = m["length"] as? Int, let value = m["value"] as? String {
-                    let text = note.text as NSString
-                    guard start >= 0, length >= 0, start <= text.length, length <= text.length - start else { return }
-                    note.text = text.replacingCharacters(in: NSRange(location: start, length: length), with: value)
+                    guard note.replaceText(start: start, length: length, with: value) else { return }
                     if m["composing"] as? Bool == true { note.autosave?.cancel() }
                     else { model.scheduleNoteSave(note) }
                 }

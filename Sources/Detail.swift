@@ -130,6 +130,7 @@ struct ProjectDetail: View {
     // Only its data and heading change, retaining the already-loaded WebKit scripts.
     private func notePage(path: String, entry: Entry?) -> some View {
         let result = Result {
+            if let draft = m.inlineNote, draft.path == path { return draft.text }
             if let entry { return entry.body }
             guard let text = try m.text(path) else { throw Failure("文件尚未同步或已移走。") }
             return Document(text).body

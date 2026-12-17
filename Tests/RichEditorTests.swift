@@ -364,6 +364,18 @@ import WebKit
         guard let web = model.readerWeb else { throw Failure("缺少选区测试视图") }
         func gesture(_ points: [Double]) async throws {
             guard let web = model.readerWeb else { throw Failure("缺少鼠标测试视图") }
+            // Synthesized AppKit drags do not set the hardware button mask.
+            // Supply the held left button only during this test gesture.
+            _ = try await web.evaluateJavaScript("""
+              (() => {
+                const held = event => {
+                  if (!event.buttons) Object.defineProperty(event,'buttons',{value:1});
+                };
+                window.addEventListener('mousemove',held,true);
+                window.addEventListener('mouseup',()=>window.removeEventListener('mousemove',held,true),
+                  {capture:true,once:true});
+              })()
+              """)
             let types: [NSEvent.EventType] = [.leftMouseDown,.leftMouseDragged,.leftMouseDragged,.leftMouseUp]
             for (i,type) in types.enumerated() {
                 let t = [0.0,0.5,1.0,1.0][i]

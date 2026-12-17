@@ -4,14 +4,17 @@
   if (!factory) throw new Error('markdown-it is required');
   const md = factory({html:true, linkify:true, breaks:false});
   const esc = md.utils.escapeHtml;
+  const svgPreview = Symbol('svgPreview');
   // A standalone SVG is one Markdown block, including blank lines inside the drawing.
   // Load it as an image so its markup never joins the editor's live DOM.
-  function svgBlock(source) {
+  function svgBlock(source, previews) {
     if (!/^ {0,3}<svg(?=[\s/>])/.test(source) || typeof DOMParser === 'undefined') return null;
     const endTag = /<\/svg\s*>[ \t]*(?=\n|$)/g;
     const empty = /^ {0,3}<svg(?:[^<>"']|"[^"]*"|'[^']*')*?\/>[ \t]*(?=\n|$)/.exec(source);
     for (let match = empty || endTag.exec(source); match; match = endTag.exec(source)) {
       const raw = source.slice(0,match.index + match[0].length);
+      const cached = previews?.get(raw);
+      if (cached) return {raw, html:cached};
       const root = new DOMParser().parseFromString(raw, 'image/svg+xml').documentElement;
       if (root.localName !== 'svg' || root.querySelector('parsererror')) continue;
       const ns = 'http://www.w3.org/2000/svg';
@@ -22,20 +25,23 @@
         xml = new XMLSerializer().serializeToString(root);
       }
       const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
-      return {raw, html:'<img alt="' + esc(root.querySelector('title')?.textContent || 'SVG') + '" src="' + esc(url) + '">'};
+      const html = '<img alt="' + esc(root.querySelector('title')?.textContent || 'SVG') + '" src="' + esc(url) + '">';
+      previews?.set(raw, html);
+      return {raw, html};
     }
     return null;
   }
   md.block.ruler.before('html_block','sima_svg', (state,start,end,silent) => {
     const at = state.bMarks[start] + state.tShift[start];
     if (state.sCount[start] - state.blkIndent >= 4 || !state.src.startsWith('<svg',at)) return false;
-    const svg = svgBlock(state.src.slice(at,state.eMarks[end-1]));
+    const svg = svgBlock(state.src.slice(at,state.eMarks[end-1]),state.env.svgPreviews);
     if (!svg) return false;
     if (silent) return true;
     const token = state.push('sima_svg','',0);
     state.line = start + svg.raw.split('\n').length;
     token.map = [start,state.line];
     token.content = svg.html;
+    token.meta = svg;
     return true;
   },{alt:['paragraph','reference','blockquote','list']});
   md.renderer.rules.sima_svg = (tokens,i) => tokens[i].content + '\n';
@@ -321,14 +327,23 @@
   },{alt:['paragraph','reference','blockquote','list']});
   md.renderer.rules.sima_math_block=(t,i)=>'<div class="sima-math-display">'+math(t[i].content,true)+'</div>';
   let context={};
-  function parse(source) {
+  function parse(source, previousBlocks = []) {
     source=String(source || ''); const offsets=[0],blocks=[];
     for(const m of source.matchAll(/\r\n|\n|\r/g)) offsets.push(m.index+m[0].length);
     const lineEnd=line=>offsets[line]===undefined?source.length:offsets[line]-(source[offsets[line]-2]==='\r'?2:1);
     const yaml=/^---[^\S\r\n]*(?:\r\n|\n|\r)[\s\S]*?(?:\r\n|\n|\r)(?:---|\.\.\.)[^\S\r\n]*(?=\r\n|\n|\r|$)/.exec(source);
     let masked=yaml ? yaml[0].replace(/[^\n\r]/g,' ')+source.slice(yaml[0].length) : source;
     const footnotes={}; masked=masked.replace(/^\[\^([^\]\r\n]+)\]:[ \t]*(.*)$/gm,(whole,key,value)=>{footnotes[key]=value;return whole;});
-    const env={footnotes}; const tokens=md.parse(masked,env); context={...env,footnotes};
+    // Index only this editor's last parse. Never retain old document slices in the
+    // new context, or look up an image by position after a paragraph has moved.
+    const env={footnotes, svgPreviews:new Map()};
+    for (const block of previousBlocks) {
+      const svg = block[svgPreview];
+      if (svg) env.svgPreviews.set(svg.raw,svg.html);
+    }
+    const tokens=md.parse(masked,env);
+    delete env.svgPreviews;
+    context={...env,footnotes};
     if(yaml) blocks.push({type:'yaml',start:0,end:yaml[0].length,source:yaml[0]});
     let blockMath, listItems, listStartLine;
     function collectMath(token) {
@@ -352,6 +367,7 @@
       if(start===undefined || end<start) continue;
       const raw=source.slice(start,end), type=token.type.replace(/_open$/,'');
       const block={type,start,end,source:raw,context,formulas:blockMath};
+      if (type==='sima_svg') block[svgPreview]={...token.meta,source:raw};
       if (listItems) block.listItems=listItems;
       blocks.push(block);
     }
@@ -409,6 +425,7 @@
   }
   function renderBlock(block,options={}) {
     const src=block.source || '', env={...(block.context || context),...options};
+    if (block.type==='sima_svg' && block[svgPreview]?.source===src) return block[svgPreview].html + '\n';
     if(/^\s*\[toc\]\s*$/i.test(src)) return '<nav class="sima-toc">'+(env.headings||[]).map(h=>'<div class="sima-toc-level-'+h.level+'"><a href="#'+esc(h.id)+'">'+esc(h.title)+'</a></div>').join('')+'</nav>';
     if(block.type==='definition') return '<div class="sima-definition">'+esc(src)+'</div>';
     if(block.type==='yaml') return '<pre class="md-meta-block">'+esc(src)+'</pre>';

@@ -71,6 +71,34 @@ private final class ReaderBridge: NSObject, WKScriptMessageHandler {
                     check(decodeURIComponent(image().src).includes('<desc>已编辑</desc>') &&
                         editor.getText()===body.replace(svg,field.value), '点击空白后显示编辑结果');
                     check(document.querySelector('pre code').textContent.includes('<svg/>'), '代码示例被误渲染');
+
+                    // Count XML parses instead of relying on a machine-specific timing budget.
+                    const original = DOMParser.prototype.parseFromString;
+                    let count = 0;
+                    DOMParser.prototype.parseFromString = function(text, type) {
+                        if (type === 'image/svg+xml') count++;
+                        return original.call(this,text,type);
+                    };
+                    try {
+                        const drawings = Array.from({length:12}, (_, i) =>
+                            '<svg xmlns="http://www.w3.org/2000/svg"><title>图' + i + '</title></svg>');
+                        const page = () => '开头\n\n' + drawings.join('\n\n') + '\n\n结尾';
+                        render({...data,body:page(),editID:'svg-reuse',editOffset:2});
+                        check(count===12, '初次排版应只解析每张图一次 ' + count);
+                        editor.action('insertText','新增\n\n段落');
+                        check(count===12, '段落变化不应重新解析未修改的图 ' + count);
+                        const images = () => [...document.querySelectorAll('[data-kind="sima_svg"] img')];
+                        check(images().length===12 && images()[8].alt==='图8', '段落移动后图源错位');
+                        const at = editor.getText().indexOf('图8');
+                        editor.locate(at,2);
+                        editor.action('insertText','修改');
+                        editor.locate(0);
+                        check(count===13 && images()[8].alt==='修改', '只应重新解析改过的图 ' + count);
+                        const prior = SimaRender.parse(drawings[0]);
+                        const invalid = drawings[0].replace('</title>','</desc>');
+                        check(!SimaRender.parse(invalid,prior).some(b=>b.type==='sima_svg'), '无效图源沿用了旧图');
+                        check(!SimaRender.renderBlock({...prior[0],source:invalid}).includes('<img '), '渲染时忽略了无效图源');
+                    } finally { DOMParser.prototype.parseFromString = original; }
                 }
                 return true;
             """#

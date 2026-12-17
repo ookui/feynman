@@ -88,7 +88,7 @@
     node.replaceChildren(output);
   }
 
-  function preview(root,getBlocks) {
+  function preview(root,getBlocks,blockStart=node=>Number(node?.dataset.start)) {
     const plan=createPlan(), scope='sima-math-'+(++scopeSerial)+'-';
     const applied=new WeakMap();
     let timer, revision=0;
@@ -114,7 +114,7 @@
         if (!outputs || revision!==current) return;
         for (const node of nodes) {
           const block=node.closest('.sima-block');
-          const index=byBlock.get(Number(block?.dataset.start))?.get(signature(sourceOf(node)))?.shift();
+          const index=byBlock.get(blockStart(block))?.get(signature(sourceOf(node)))?.shift();
           const result=outputs[index];
           if (result && applied.get(node)!==result) {
             insert(node,result,scope);

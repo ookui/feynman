@@ -57,7 +57,7 @@ struct Document {
     var body: String
     var header = ""
     init(_ raw: String) {
-        let text = raw.replacingOccurrences(of: "\r\n", with: "\n")
+        let text = raw.utf8.contains(13) ? raw.replacingOccurrences(of: "\r\n", with: "\n") : raw
         body = text
         guard text.hasPrefix("---\n"), let end = text.range(of: "\n---\n", range: text.index(text.startIndex, offsetBy: 3)..<text.endIndex) else { return }
         header = String(text[..<end.upperBound])
@@ -272,6 +272,9 @@ struct Snapshot {
     var unlistedMaterials: [String] = []
     var looseAssets: [String] = []
     var inlineImages: [String: [String]] = [:]
+    // Only the current project's latest snapshot retains these results. Hash
+    // the bytes we actually read, since sync can preserve size and timestamps.
+    private var parsedSources: [String: (digest: SHA256.Digest, links: [String], images: [String])] = [:]
     private mutating func indexEntries() {
         let displaced = Set(all.flatMap(\.aliases))
         entries = all.filter { !$0.deleted && !displaced.contains($0.id) }
@@ -457,7 +460,9 @@ enum Files {
     @discardableResult static func write(_ entry: Entry, in root: URL) throws -> String {
         var written = ""
         try locked(root) {
-            let snapshot = try scan(root)
+            // Validation needs the live entries, hierarchy and tombstones only.
+            // The post-save refresh indexes media and citations from the new text.
+            let snapshot = try scan(root, indexSources: false)
             guard snapshot.kinds.contains(entry.kind) else { throw Failure("个股项目只保存问题、事件和参考资料。概念与实体请记在关联专题中。") }
             if entry.original != nil {
                 let live = snapshot.resolve(entry.id)
@@ -508,7 +513,7 @@ enum Files {
             }
         }
     }
-    static func scan(_ root: URL, indexSources: Bool = true) throws -> Snapshot {
+    static func scan(_ root: URL, indexSources: Bool = true, reusing previous: Snapshot? = nil) throws -> Snapshot {
         var result = Snapshot()
         let manifest = try contents(child(root, "project.json"))
         result.isStock = decode(Project.self, manifest)?.stock != nil
@@ -552,7 +557,7 @@ enum Files {
                 if (try url.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true, !registered.contains("project:" + relative) { result.looseAssets.append(relative) }
             }
         }
-        try result.indexMaterials(in: root)
+        try result.indexMaterials(in: root, reusing: previous)
         return result
     }
     static func locked<T>(_ root: URL, _ body: () throws -> T) throws -> T {
@@ -729,13 +734,22 @@ enum MaterialLinks {
 }
 
 extension Snapshot {
-    mutating func indexMaterials(in root: URL) throws {
+    mutating func indexMaterials(in root: URL, reusing previous: Snapshot?) throws {
         let active = entries
         let removedFiles = Set(deletedPaths.map { "project:" + $0 })
         let refs = active.filter { $0.kind == .references }
         var linksByPath: [String: [String]] = [:]
         func index(_ body: String, path: String, assets: [String] = []) {
-            let destinations = MaterialLinks.destinations(in: body, from: path)
+            let digest = SHA256.hash(data: Data(body.utf8))
+            let destinations: (links: [String], images: [String])
+            if let cached = previous?.parsedSources[path], cached.digest == digest {
+                destinations = (cached.links, cached.images)
+            } else {
+                destinations = MaterialLinks.destinations(in: body, from: path)
+            }
+            parsedSources[path] = (digest, destinations.links, destinations.images)
+            // Assets, reference IDs and reverse citations can change even if
+            // the Markdown is unchanged. Rebuild them from the current scan.
             linksByPath[path] = destinations.links + assets
             if !destinations.images.isEmpty { inlineImages[path] = destinations.images }
         }
