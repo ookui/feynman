@@ -594,7 +594,10 @@ enum Files {
         e.questionHistory += source.questionHistory.filter { turn in !e.questionHistory.contains { $0.id == turn.id } }
         e.questionHistory.sort { $0.date < $1.date }
         if source.standaloneMarkdown, !e.assets.contains("project:" + source.path) { e.assets.append("project:" + source.path) }
-        if !source.body.clean.isEmpty { e.body += "\n\n## " + source.title + "\n\n" + source.body }
+        if !source.body.clean.isEmpty {
+            let heading = MarkdownSpacing.appending("## " + source.title, to: e.body)
+            e.body = MarkdownSpacing.appending(source.body, to: heading)
+        }
         try persist(e, in: root)
     }
 }
@@ -647,7 +650,7 @@ extension Files {
                     else { entry.title = note.components(separatedBy: .newlines).first(where: { !$0.clean.isEmpty }) ?? entry.anchors.first?.quote ?? entry.title }
                 }
                 entry.body = note
-                if !answer.isEmpty { entry.body += "\n\n## 解答\n\n" + answer }
+                if !answer.isEmpty { entry.body = MarkdownSpacing.appending("## 解答\n\n" + answer, to: note) }
             }
             let output = try entry.encoded()
             let sourceFields = try "legacy_path: " + json(oldPath) + "\nlegacy_sha256: " + json(checksum)

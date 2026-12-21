@@ -118,7 +118,7 @@ enum ResearchTarget {
                     return (entry.path, prefix, String(tail.dropFirst(spacing.count)))
                 }
                 if !entry.answered, entry.questionHistory.isEmpty, entry.origin == "报告划选", !entry.body.clean.isEmpty {
-                    return (entry.path, entry.body + "\n\n## 解答\n\n", "")
+                    return (entry.path, MarkdownSpacing.appending("## 解答\n\n", to: entry.body), "")
                 }
             }
             return (entry.path, "", entry.body)

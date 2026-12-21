@@ -7,6 +7,7 @@ import SwiftUI
         let root = fm.temporaryDirectory.appendingPathComponent("Feynman-Layout-" + UUID().uuidString)
         defer { try? fm.removeItem(at: root) }
         let project = try Files.create(root, title: "原生排版", intent: "")
+        let svgRows = String(repeating: "<g/>\n", count: 1_000)
         let source = #"""
         # 收入与利润
 
@@ -25,7 +26,7 @@ import SwiftUI
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 80" width="240" height="80">
         <rect x="4" y="4" width="232" height="72" rx="8" fill="#407c89"/>
         <circle cx="42" cy="40" r="17" fill="#eef9f8"/>
-        </svg>
+        \#(svgRows)</svg>
 
         图后第一段。
 
@@ -69,8 +70,10 @@ import SwiftUI
                 let following = NSMaxRange(b.range)+1
                 if following < reader.storage.length {
                     let next = manager.lineFragmentRect(forGlyphAt:manager.glyphIndexForCharacter(at:following),effectiveRange:nil)
-                    guard next.minY+reader.text.textContainerOrigin.y >= f.maxY-1 else {
-                        throw Failure("宽度 \(width) 后文与模块重叠 \(f) y=\(next.minY+reader.text.textContainerOrigin.y)")
+                    // The block has 4 pt bottom padding, regardless of the source line count.
+                    let gap = next.minY + reader.text.textContainerOrigin.y - f.maxY
+                    guard gap >= -1, gap <= 6 else {
+                        throw Failure("宽度 \(width) 的 \(b.kind) 与下一行间距异常 \(gap) 点")
                     }
                 }
             }

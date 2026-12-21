@@ -111,6 +111,7 @@ private struct ReaderSurface: NSViewRepresentable {
         autohidesScrollers = true
         borderType = .noBorder
         text.owner = self
+        text.textContainer?.replaceLayoutManager(NativeHighlightLayout())
         text.frame = NSRect(origin: .zero, size: contentSize)
         text.drawsBackground = false
         text.isRichText = true
@@ -318,8 +319,10 @@ private struct ReaderSurface: NSViewRepresentable {
         text.clearLinkHover()
         let old = activeLine
         activeLine = next
-        for range in [old, next].compactMap({ $0 }) where range.location < storage.length {
-            let row = line(at: range.location)
+        for range in [old, next].compactMap({ $0 }) where storage.length > 0 && range.location <= storage.length {
+            // The insertion point after a final newline has no storage of its own.
+            let row = line(at: min(range.location, storage.length - 1))
+            if range.location == storage.length && !source.substring(with: row).clean.isEmpty { continue }
             if blocks.contains(where: { NSIntersectionRange($0.range, row).length > 0 }) { continue }
             restyle(row)
         }

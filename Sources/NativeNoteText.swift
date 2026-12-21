@@ -212,8 +212,13 @@ import AppKit
         super.insertText(value, replacementRange:replacementRange)
     }
     @discardableResult private func replaceSelection(_ value: String) -> Bool {
-        guard let owner, selectedRange().length > 0, owner.ensureDraft(),
-              let change = NativeSelection.edit(owner.storage,range:selectedRange(),replacing:value) else { return false }
+        guard let owner, selectedRange().length > 0, owner.ensureDraft() else { return false }
+        let selection = selectedRange()
+        if value.isEmpty, owner.blocks.contains(where: { $0.range == selection }) {
+            owner.replace(MarkdownSpacing.removal(of: selection, in: owner.source), with: "")
+            return true
+        }
+        guard let change = NativeSelection.edit(owner.storage,range:selection,replacing:value) else { return false }
         owner.replace(change.range,with:change.value,selection:NSRange(location:change.caret,length:0))
         return true
     }
@@ -379,7 +384,11 @@ extension NativeReaderView {
                 let title = NativeMarkdown.projection(storage,range:line(at:r.location)).text.clean
                 if !title.isEmpty { headings.append(String(repeating:"  ",count:max(0,n-1))+"- "+NotePaste.link(title,"#"+title)) }
             }
-            if !headings.isEmpty { replace(selection,with:"\n"+headings.joined(separator:"\n")+"\n") }
+            if !headings.isEmpty {
+                let edit = MarkdownSpacing.insertion(headings.joined(separator:"\n"), in: source, replacing: selection,
+                                                     before: 1, after: 1)
+                replace(selection, with: edit.value)
+            }
             return
         }
         let pairs = ["format.bold":"**","format.italic":"*","format.strike":"~~","format.code":"`","format.math":"$"]
@@ -457,12 +466,15 @@ extension NativeReaderView {
         a.addButton(withTitle:"取消")
         guard a.runModal() == .alertFirstButtonReturn else { return }
         let raw = NativeTableModel.create(rows:min(1000,max(1,rows.integerValue)),columns:min(100,max(1,cols.integerValue)))
+        insertTable(raw)
+    }
+
+    func insertTable(_ raw: String) {
         let selection = text.selectedRange()
-        let prefix = selection.location > 0 ? "\n\n" : ""
-        let at = selection.location+prefix.utf16.count
-        replace(selection,with:prefix+raw+"\n\n")
+        let edit = MarkdownSpacing.insertion(raw, in: source, replacing: selection)
+        replace(selection, with: edit.value)
         positionBlocks()
-        (blocks.first(where:{ $0.range.location == at })?.view as? NativeTableView)?.focus(row:0,column:0)
+        (blocks.first(where:{ $0.range.location == edit.start })?.view as? NativeTableView)?.focus(row:0,column:0)
     }
 }
 

@@ -61,7 +61,9 @@ import AppKit
     }
     private(set) var hovered: Hover?
     private var linkedCells = Set<NativeTableCell>()
-    private var linkLayout: (label:NSAttributedString, storage:NSTextStorage, container:NSTextContainer)?
+    private var highlightedCells = Set<NativeTableCell>()
+    private lazy var linkLayout = CellLayout()
+    private lazy var highlightLayout = CellLayout()
     override var isFlipped: Bool { true }
 
     init(markdown: String, onChange: @escaping (String) -> Void, onExit: @escaping (Int) -> Void) {
@@ -146,8 +148,10 @@ import AppKit
         let value = NativeTableStyle.label(model[row,column],header:row == 0,align:alignments[column])
         let cell = NativeTableCell(row:row,column:column)
         linkedCells.remove(cell)
-        value.enumerateAttribute(.link,in:NSRange(location:0,length:value.length),options:.longestEffectiveRangeNotRequired) { link,_,stop in
-            if link != nil { self.linkedCells.insert(cell); stop.pointee = true }
+        highlightedCells.remove(cell)
+        value.enumerateAttributes(in: NSRange(location: 0, length: value.length), options: .longestEffectiveRangeNotRequired) { attrs, _, _ in
+            if attrs[.link] != nil { self.linkedCells.insert(cell) }
+            if attrs[.backgroundColor] != nil { self.highlightedCells.insert(cell) }
         }
         return value
     }
@@ -172,7 +176,7 @@ import AppKit
         dragWidth = nil
         hovered = nil
         linkedCells.removeAll(keepingCapacity:true)
-        linkLayout = nil
+        highlightedCells.removeAll(keepingCapacity: true)
         passages.removeAll()
         alignments = model.alignments
         labels = (0..<model.rowCount).map { r in (0..<model.columnCount).map { label(r,$0) } }
@@ -667,7 +671,8 @@ import AppKit
                 var label = labels[row][column]
                 let hoverRange: NSRange?
                 if case .link(cell,let range) = hovered { hoverRange = range } else { hoverRange = nil }
-                if hit?.cell == cell || passages[cell] != nil || hoverRange != nil {
+                let overlay = hit?.cell == cell || passages[cell] != nil || hoverRange != nil
+                if overlay {
                     let marked = NSMutableAttributedString(attributedString:label)
                     for item in passages[cell] ?? [] where NSMaxRange(item.visible) <= marked.length {
                         marked.addAttributes([.backgroundColor:item.color,.foregroundColor:NativeTableStyle.markedInk],range:item.visible)
@@ -680,7 +685,12 @@ import AppKit
                     }
                     label = marked
                 }
-                label.draw(with:textRect(cell),options:NativeTableStyle.options)
+                let area = textRect(cell)
+                if overlay || highlightedCells.contains(cell) {
+                    highlightLayout.draw(label, in: area)
+                } else {
+                    label.draw(with:area,options:NativeTableStyle.options)
+                }
             }
         }
         NativeTableStyle.edge.setStroke()
@@ -700,6 +710,39 @@ import AppKit
         }
     }
 
+    // Use identical line breaks and alignment for colored runs and link hit
+    // testing. Ordinary cells still take the lightweight attributed-string path.
+    @MainActor private final class CellLayout {
+        private let storage = NSTextStorage()
+        let manager = NativeHighlightLayout()
+        let container = NSTextContainer(size: .zero)
+        private var current: NSAttributedString?
+
+        init() {
+            container.lineFragmentPadding = 0
+            storage.addLayoutManager(manager)
+            manager.addTextContainer(container)
+        }
+
+        func prepare(_ label: NSAttributedString, size: NSSize) {
+            if current !== label {
+                current = label
+                storage.setAttributedString(label)
+            }
+            if container.size != size { container.size = size }
+        }
+
+        func draw(_ label: NSAttributedString, in area: NSRect) {
+            prepare(label, size: area.size)
+            let glyphs = manager.glyphRange(for: container)
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            area.clip()
+            manager.drawBackground(forGlyphRange: glyphs, at: area.origin)
+            manager.drawGlyphs(forGlyphRange: glyphs, at: area.origin)
+        }
+    }
+
     // Share the same glyph hit test for hovering and clicking. Cache only the
     // current cell's layout so long linked paragraphs are not typeset per move.
     private func linkHit(at p: NSPoint, cell: NativeTableCell) -> (range:NSRange, passage:Int?, href:String?)? {
@@ -709,16 +752,8 @@ import AppKit
         guard label.length > 0 else { return nil }
         let area = textRect(cell)
         guard area.contains(p) else { return nil }
-        if linkLayout?.label !== label || linkLayout?.container.size != area.size {
-            let storage = NSTextStorage(attributedString:label)
-            let layout = NSLayoutManager()
-            let container = NSTextContainer(size:area.size)
-            container.lineFragmentPadding = 0
-            storage.addLayoutManager(layout)
-            layout.addTextContainer(container)
-            linkLayout = (label,storage,container)
-        }
-        guard let container = linkLayout?.container, let layout = container.layoutManager else { return nil }
+        linkLayout.prepare(label, size: area.size)
+        let container = linkLayout.container, layout = linkLayout.manager
         let point = NSPoint(x:p.x-area.minX,y:p.y-area.minY)
         let glyph = layout.glyphIndex(for:point,in:container)
         guard glyph < layout.numberOfGlyphs,

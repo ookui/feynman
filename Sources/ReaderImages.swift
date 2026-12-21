@@ -327,7 +327,13 @@ extension NativeMediaView {
         }
         add("将图片文件移到废纸篓…",enabled:editable && managed) { move(true) }
         menu.addItem(.separator())
-        add("剪切",enabled:editable) { copyText(self.raw); splice("") }
+        add("剪切",enabled:editable) {
+            let item = NSPasteboardItem()
+            item.setString(self.raw, forType: .string)
+            item.setString(self.raw, forType: NotePaste.noteMarkdown)
+            pasteboard.clearContents()
+            if pasteboard.writeObjects([item]) { splice("") }
+        }
         add("复制图片源码") { copyText(self.raw) }
         add("复制图片内容",enabled:loaded != nil) {
             guard let loaded = self.loaded else { return }
@@ -428,8 +434,9 @@ extension NativeMediaView {
               !draft.needsReview, draft.mode != .title else { throw Failure("无法更新图片引用。") }
         if let destination { try fm.copyItem(at:source,to:destination) }
         let previousCaret = draft.caret
-        draft.text = (body as NSString).replacingCharacters(in:range,with:replacement)
-        draft.caret = start
+        let edit = trash ? MarkdownSpacing.removal(of: range, in: body as NSString) : range
+        draft.text = (body as NSString).replacingCharacters(in:edit,with:replacement)
+        draft.caret = edit.location
         guard model.finishInlineNote() else {
             draft.text = body
             draft.caret = previousCaret

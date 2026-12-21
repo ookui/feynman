@@ -83,8 +83,7 @@ extension NativeReaderView {
                   self.source.substring(with: block.range) == block.raw, self.ensureDraft() else { return }
             self.changingBlock = true
             defer { self.changingBlock = false }
-            var r = block.range
-            if value.isEmpty, NSMaxRange(r) < self.storage.length, self.source.character(at:NSMaxRange(r)) == 10 { r.length += 1 }
+            let r = value.isEmpty ? MarkdownSpacing.removal(of: block.range, in: self.source) : block.range
             self.replace(r, with: value)
             if value.isEmpty { self.focusText(at: r.location) }
         }
@@ -200,14 +199,15 @@ extension NativeReaderView {
         let before = block.range.location
         let after = NSMaxRange(block.range)
         if direction > 0 {
-            if after >= storage.length || (after + 1 < storage.length && source.character(at: after+1) != 10) {
-                let gap = after >= storage.length ? "\n\n" : "\n"
-                replace(NSRange(location: after, length: 0), with: gap)
-                focusText(at: after + gap.utf16.count)
-            } else { focusText(at: after+1) }
+            let next = NSMaxRange(line(at: after-1))
+            if next == after || (next < storage.length && !source.substring(with: line(at: next)).clean.isEmpty) {
+                // Only create a line if the table has no writable row below it.
+                replace(NSRange(location: after, length: 0), with: "\n")
+                focusText(at: after+1)
+            } else { focusText(at: next) }
         } else if before > 0 { focusText(at: before-1) }
         else {
-            replace(NSRange(location: 0, length: 0),with:"\n\n")
+            replace(NSRange(location: 0, length: 0), with: "\n")
             focusText(at: 0)
         }
     }
@@ -237,8 +237,11 @@ extension NativeReaderView {
         var scope = block.range
         if NSMaxRange(scope) < storage.length, source.character(at: NSMaxRange(scope)) == 10 { scope.length += 1 }
         let small = NSMutableParagraphStyle()
-        small.minimumLineHeight = 0.1
-        small.maximumLineHeight = 0.1
+        // TextKit treats a zero maximum as unlimited. Bound the combined height
+        // of all hidden paragraphs to 0.1 pt without rescanning large blocks.
+        let hiddenLineHeight = 0.1 / CGFloat(scope.length)
+        small.minimumLineHeight = hiddenLineHeight
+        small.maximumLineHeight = hiddenLineHeight
         small.lineBreakMode = .byClipping
         let spacing = small.mutableCopy() as! NSMutableParagraphStyle
         spacing.minimumLineHeight = block.height + 8

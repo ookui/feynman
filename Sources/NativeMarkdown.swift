@@ -66,12 +66,35 @@ enum NativeMarkdown {
     private static let lineBreak = regex(#"(?i)<br\s*/?>"#)
     private static let amp = regex("&amp;")
 
+    private static let nonBlank = CharacterSet(charactersIn: " \t\r\n\u{2028}\u{2029}").inverted
+
+    // A partial restyle must include the complete gap. Typing in its middle
+    // splits it in two, and leaving the gap restores the reading layout.
+    private static func includingBlankLines(_ range: NSRange, in text: NSString) -> NSRange {
+        var start = range.location, end = NSMaxRange(range)
+        func blank(_ line: NSRange) -> Bool {
+            text.rangeOfCharacter(from: nonBlank, options: [], range: line).location == NSNotFound
+        }
+        while start > 0 {
+            let prior = text.lineRange(for: NSRange(location: start-1, length: 0))
+            guard prior.location < start, blank(prior) else { break }
+            start = prior.location
+        }
+        while end < text.length {
+            let next = text.lineRange(for: NSRange(location: end, length: 0))
+            guard NSMaxRange(next) > end, blank(next) else { break }
+            end = NSMaxRange(next)
+        }
+        return NSRange(location: start, length: end - start)
+    }
+
     /// A line's trailing newline carries the incoming state for the next incremental pass.
     static func style(_ storage: NSTextStorage, range: NSRange, active: NSRange?, path: String) {
         guard range.location != NSNotFound, range.location < storage.length else { return }
-        let scope = NSIntersectionRange(range, NSRange(location: 0, length: storage.length))
-        guard scope.length > 0 else { return }
+        let requested = NSIntersectionRange(range, NSRange(location: 0, length: storage.length))
+        guard requested.length > 0 else { return }
         let source = storage.mutableString
+        let scope = includingBlankLines(requested, in: source)
         var open = scope.location > 0 ? storage.attribute(fenceKey, at: scope.location-1, effectiveRange: nil) as? String : nil
         var refs: [String:String] = [:]
         let full = scope.length == storage.length
@@ -90,6 +113,28 @@ enum NativeMarkdown {
         defer { storage.endEditing() }
         storage.setAttributes(bodyAttributes, range: scope)
         var unmatched: (Block, NSRange, String)?
+        // Distribute one visual blank line across each run without changing
+        // UTF-16 offsets. Expose every row when the caret enters that run.
+        var blanks: [NSRange] = []
+        func styleBlanks() {
+            guard let first = blanks.first, let last = blanks.last else { return }
+            let run = NSUnionRange(first, last)
+            let expanded = active.map { row in
+                NSLocationInRange(row.location, run) || NSIntersectionRange(row, run).length > 0 ||
+                    (row.location == storage.length && NSMaxRange(run) == storage.length)
+            } ?? false
+            let p = NSMutableParagraphStyle()
+            p.maximumLineHeight = expanded ? 9 : 9 / CGFloat(blanks.count)
+            let attributes: [Key: Any] = [.paragraphStyle: p, .font: NSFont.systemFont(ofSize: 8)]
+            if expanded, let active {
+                for row in blanks where !NSLocationInRange(active.location, row) && NSIntersectionRange(active, row).length == 0 {
+                    storage.addAttributes(attributes, range: row)
+                }
+            } else {
+                storage.addAttributes(attributes, range: run)
+            }
+            blanks.removeAll(keepingCapacity: true)
+        }
         var cursor = 0
         while cursor < ns.length {
             var end = 0, contentEnd = 0
@@ -101,8 +146,14 @@ enum NativeMarkdown {
                 : NSIntersectionRange(line, $0).length > 0 } ?? false
             cursor = end
             let raw = ns.substring(with: content)
+            if open == nil, raw.allSatisfy({ $0 == " " || $0 == "\t" }) {
+                unmatched = nil
+                blanks.append(line)
+                continue
+            }
+            styleBlanks()
             let block = Block(storage: storage, raw: raw, line: line, editing: editing)
-            if raw.isEmpty || open != nil || raw.hasPrefix("#") || raw.hasPrefix("|") { unmatched = nil }
+            if open != nil || raw.hasPrefix("#") || raw.hasPrefix("|") { unmatched = nil }
             if let token = block.first(fence) {
                 unmatched = nil
                 let marker = block.value(token.range(at: 1))
@@ -117,7 +168,7 @@ enum NativeMarkdown {
             if let open {
                 block.fenced(boundary: false)
                 storage.addAttribute(fenceKey, value: open, range: line)
-            } else if !raw.isEmpty {
+            } else {
                 block.render(refs: refs)
                 // Delimiters can wrap a soft break, including the repeated
                 // quote prefix. Never apply inline styles to the prefix itself.
@@ -147,12 +198,9 @@ enum NativeMarkdown {
                         }
                     }
                 }
-            } else if !editing {
-                let p = NSMutableParagraphStyle()
-                p.maximumLineHeight = 9
-                storage.addAttributes([.paragraphStyle: p, .font: NSFont.systemFont(ofSize: 8)], range: line)
             }
         }
+        styleBlanks()
     }
 
     private struct Block {

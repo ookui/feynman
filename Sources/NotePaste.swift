@@ -15,15 +15,12 @@ class NoteTextView: NSTextView {
             let text = string as NSString
             let range = selectedRange()
             let selection = text.substring(with: range)
-            if var markdown = try NotePaste.markdown(from: board, beside: noteURL, selection: selection) {
-                let blocks = markdown.components(separatedBy: "\n\n")
-                if NotePaste.isTableBlock(blocks.first), range.location > 0, text.character(at: range.location - 1) != 10 {
-                    markdown = "\n\n" + markdown
-                }
-                if NotePaste.isTableBlock(blocks.last), NSMaxRange(range) < text.length, text.character(at: NSMaxRange(range)) != 10 {
-                    markdown += "\n\n"
-                }
-                insertText(markdown, replacementRange: range)
+            if let markdown = try NotePaste.markdown(from: board, beside: noteURL, selection: selection) {
+                let inCode = range.location < text.length &&
+                    textStorage?.attribute(NativeMarkdown.codeKey, at: range.location, effectiveRange: nil) != nil
+                let attachments = board.availableType(from: [.fileURL, .png, .tiff, .html, NotePaste.svgType, NotePaste.noteMarkdown]) != nil
+                let value = inCode ? markdown : NotePaste.insertion(markdown, in: text, replacing: range, media: attachments)
+                insertText(value, replacementRange: range)
                 return true
             }
             return false
@@ -42,6 +39,26 @@ enum NotePaste {
         guard let block, block.contains("|") else { return false }
         let lines = block.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
         return lines.count >= 2 && lines[1].range(of: tableDivider, options: .regularExpression) != nil
+    }
+
+    static func insertion(_ markdown: String, in text: NSString, replacing range: NSRange, media: Bool) -> String {
+        let blocks = markdown.components(separatedBy: "\n\n")
+        func spacing(_ block: String?, first: Bool) -> Int {
+            if isTableBlock(block) { return 2 }
+            guard media, let block else { return 0 }
+            let lines = block.split(separator: "\n", omittingEmptySubsequences: false)
+            guard let line = first ? lines.first : lines.last,
+                  line.hasPrefix("![") || line.hasPrefix("<img ") || line.hasPrefix("<video "),
+                  NativeMediaSource(String(line)).src != nil else { return 0 }
+            // Existing single line breaks already isolate a figure. Leave
+            // them untouched, including when replacing the figure in place.
+            let index = first ? range.location - 1 : NSMaxRange(range)
+            if index >= 0, index < text.length, [10, 13].contains(text.character(at: index)) { return 0 }
+            return 2
+        }
+        let before = spacing(blocks.first, first: true), after = spacing(blocks.last, first: false)
+        guard before > 0 || after > 0 else { return markdown }
+        return MarkdownSpacing.insertion(markdown, in: text, replacing: range, before: before, after: after).value
     }
 
     static func originalMedia(from items: [NSPasteboardItem], beside note: URL) throws -> String? {
@@ -176,14 +193,36 @@ enum NotePaste {
         return plain.map { tabularText($0) ?? plainMarkdown($0, selection: selection) }
     }
 
+    // A block requests space at a boundary. Its neighbour can share the same
+    // separator, including any line endings already supplied by rich text.
+    // Never search/replace the fragment itself (e.g. code or explicit breaks).
+    private struct PasteText {
+        var text = ""
+        var pending = 0
+
+        mutating func append(_ value: String, spacing: Int = 0) {
+            guard !value.isEmpty else { return }
+            // Count an entire run of explicit <br> elements or empty RTF
+            // paragraphs before deciding whether anything is missing.
+            if pending > 0, spacing == 0, value.allSatisfy(\.isNewline) {
+                text += value
+                return
+            }
+            let needed = spacing > 0 ? spacing : pending
+            if needed > 0 { text += MarkdownSpacing.separator(text, value, breaks: needed) }
+            text += value
+            pending = spacing
+        }
+    }
+
     // Decode the AppKit table blocks directly. Exporting RTF through an
     // HTML document writer would load a browser framework just to paste cells.
     static func richTable(_ text: NSAttributedString) -> String? {
-        var result = [String](), rows = [[String]](), cursor = 0
+        var result = PasteText(), rows = [[String]](), cursor = 0
         var table: NSTextTable?
         let source = text.string as NSString
         func flush() {
-            if let grid = markdownTable(rows) { result.append("\n\n" + grid + "\n\n") }
+            if let grid = markdownTable(rows) { result.append(grid, spacing: 2) }
             rows = []
             table = nil
         }
@@ -213,7 +252,7 @@ enum NotePaste {
             cursor = NSMaxRange(r)
         }
         flush()
-        return found ? result.joined().clean : nil
+        return found ? result.text.clean : nil
     }
 
     private static func isImageType(_ type: NSPasteboard.PasteboardType) -> Bool {
@@ -363,7 +402,7 @@ enum NotePaste {
             for case let cell as XMLElement in try element.nodes(forXPath: "./td | ./th") {
                 while occupiedUntil[row.count, default: 0] > index { row.append("") }
                 let column = row.count
-                let content = try (cell.children ?? []).map { try convert($0, base: base, note: note) }.joined()
+                let content = try convertChildren(cell, base: base, note: note)
                 row.append(content)
                 let width = min(1000, max(1, Int(cell.attribute(forName: "colspan")?.stringValue ?? "") ?? 1))
                 let height = min(elements.count - index, max(1, Int(cell.attribute(forName: "rowspan")?.stringValue ?? "") ?? 1))
@@ -373,7 +412,25 @@ enum NotePaste {
             rows.append(row)
         }
         let caption = try table.nodes(forXPath: "./caption").map { try convert($0, base: base, note: note).clean }
-        return "\n\n" + (caption + [markdownTable(rows)].compactMap { $0 }).joined(separator: "\n\n") + "\n\n"
+        return (caption + [markdownTable(rows)].compactMap { $0 }).filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    private static func convertChildren(_ parent: XMLElement, base: URL?, note: URL) throws -> String {
+        var result = PasteText()
+        for child in parent.children ?? [] {
+            let value = try convert(child, base: base, note: note)
+            // Ignore indentation between elements, but keep spaces between inline runs.
+            if result.pending > 0, value == " " { continue }
+            let spacing: Int
+            switch child.name?.lowercased() {
+            case "ul", "ol": spacing = parent.name?.lowercased() == "li" ? 1 : 2
+            case "p", "div", "section", "article", "figure", "figcaption", "table", "blockquote", "pre",
+                 "h1", "h2", "h3", "h4", "h5", "h6": spacing = 2
+            default: spacing = 0
+            }
+            result.append(value, spacing: spacing)
+        }
+        return result.text
     }
 
     private static func convert(_ node: XMLNode, base: URL?, note: URL) throws -> String {
@@ -394,25 +451,22 @@ enum NotePaste {
                 guard let item = child as? XMLElement, item.name?.lowercased() == "li" else { continue }
                 let marker = tag == "ol" ? "\(number). " : "- "
                 let indent = String(repeating: " ", count: marker.count)
-                var text = ""
-                for part in item.children ?? [] {
-                    let value = try convert(part, base: base, note: note)
-                    if ["ul", "ol"].contains(part.name?.lowercased() ?? "") {
-                        text = text.trimmingCharacters(in: .whitespacesAndNewlines) + "\n" + value.clean + "\n"
-                    } else {
-                        text += value
-                    }
-                }
-                let lines = text.trimmingCharacters(in: .newlines).components(separatedBy: "\n")
+                let text = try convertChildren(item, base: base, note: note)
+                let lines = text.clean.components(separatedBy: "\n")
                 items.append(marker + (lines.first ?? "").clean + lines.dropFirst().map { $0.isEmpty ? "\n" : "\n" + indent + $0 }.joined())
                 number = number < 999_999_999 ? number + 1 : 999_999_999
             }
-            return items.isEmpty ? "" : "\n\n" + items.joined(separator: "\n") + "\n\n"
+            return items.joined(separator: "\n")
         case "table": return try convertTable(el, base: base, note: note)
         case "input" where attribute("type")?.lowercased() == "checkbox":
             return attribute("checked") == nil ? "[ ] " : "[x] "
         case "br": return "\n"
-        case "pre": return "\n\n```\n" + (el.stringValue ?? "") + "\n```\n\n"
+        case "pre":
+            var code = el.stringValue ?? ""
+            // Tidy appends a newline to the final text node of <pre>. A
+            // nested <code> node, in contrast, retains its exact contents.
+            if el.children?.last?.kind == .text, code.hasSuffix("\n\n") { code.removeLast() }
+            return "```\n" + code + (code.last?.isNewline == true ? "" : "\n") + "```"
         case "code": return "`" + (el.stringValue ?? "") + "`"
         case "img":
             let alt = attribute("alt") ?? "图片"
@@ -424,7 +478,7 @@ enum NotePaste {
             return MaterialLinks.isWeb(url) ? "!" + link(alt, url) : ""
         default: break
         }
-        let inner = try (el.children ?? []).map { try convert($0, base: base, note: note) }.joined()
+        let inner = try convertChildren(el, base: base, note: note)
         switch tag {
         case "a":
             guard let href = attribute("href"), !href.isEmpty else { return inner }
@@ -437,11 +491,11 @@ enum NotePaste {
             return link(title.isEmpty ? target : title, target)
         case "b", "strong": return "**" + inner + "**"
         case "em", "i": return "*" + inner + "*"
-        case "h1", "h2", "h3", "h4", "h5", "h6": return "\n\n" + String(repeating: "#", count: Int(tag.suffix(1))!) + " " + inner.clean + "\n\n"
-        case "blockquote": return "\n\n" + inner.clean.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n") + "\n\n"
+        case "h1", "h2", "h3", "h4", "h5", "h6": return String(repeating: "#", count: Int(tag.suffix(1))!) + " " + inner.clean
+        case "blockquote": return inner.clean.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n")
         case "td", "th": return inner + "\t"
         case "tr": return inner + "\n"
-        case "p", "div", "section": return inner.clean.isEmpty ? "" : "\n\n" + inner.clean + "\n\n"
+        case "p", "div", "section", "article", "figure", "figcaption": return inner.clean
         default: return inner
         }
     }

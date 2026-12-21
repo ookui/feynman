@@ -61,7 +61,7 @@ import AppKit
         self.cloudCopies = cloudCopies
         title = entry?.title ?? ""
         let body = Document(original ?? "").body
-        let initial = append.isEmpty ? body : body + (body.isEmpty ? "" : "\n\n") + append + "\n"
+        let initial = MarkdownSpacing.memo(body, appending: append)
         buffer = NSMutableString(string: initial)
         snapshot = initial
         caret = append.isEmpty ? min(max(0, offset), buffer.length) : buffer.length

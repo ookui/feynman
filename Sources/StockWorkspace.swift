@@ -82,7 +82,7 @@ extension Workspace {
         guard let company = project, let draft = stockBook.draft, finishInlineNote() else { throw Failure("请先完成草稿保存。") }
         let file = try Files.child(company.url, draft.path)
         let old = try Files.contents(file) ?? ""
-        let text = old.clean.isEmpty ? thesisOutline() : old + (old.hasSuffix("\n") ? "\n" : "\n\n") + thesisOutline()
+        let text = old.clean.isEmpty ? thesisOutline() : MarkdownSpacing.appending(thesisOutline(), to: old)
         try Files.save(file, text, expected: old.isEmpty && !fm.fileExists(atPath: file.path) ? nil : old)
         revision += 1
         beginInlineNote(draft.path, mode: .rich)

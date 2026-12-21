@@ -177,7 +177,7 @@ struct EditorPanel: View {
         self.m=m; self.draft=draft
         _title=State(initialValue:draft.entry?.title ?? "")
         let body = draft.entry?.body ?? Document(draft.original ?? "").body
-        _content=State(initialValue:body + (draft.addToMemo.isEmpty ? "" : (body.isEmpty ? "" : "\n\n") + draft.addToMemo + "\n"))
+        _content=State(initialValue:MarkdownSpacing.memo(body, appending: draft.addToMemo))
         _expected=State(initialValue:draft.entry?.original ?? draft.original)
     }
     var body: some View {

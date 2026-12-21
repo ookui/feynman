@@ -89,11 +89,7 @@ extension NativeReaderView {
                    UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) != true {
                     value = try PageAttachment.insert(file, name: file.lastPathComponent, beside: model.documentURL(path), label: label)
                     if value.hasPrefix("<video ") {
-                        let from = max(0, range.location-2), to = NSMaxRange(range)
-                        let before = source.substring(with: NSRange(location: from, length: range.location-from))
-                        let after = source.substring(with: NSRange(location: to, length: min(2, storage.length-to)))
-                        if !before.isEmpty && !before.hasSuffix("\n\n") { value = (before.hasSuffix("\n") ? "\n" : "\n\n") + value }
-                        if !after.isEmpty && !after.hasPrefix("\n\n") { value += after.hasPrefix("\n") ? "\n" : "\n\n" }
+                        value = MarkdownSpacing.insertion(value, in: source, replacing: range).value
                     }
                 }
             }
