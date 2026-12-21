@@ -149,6 +149,25 @@ for (const [kind, label] of Object.entries({concepts:'概念', entities:'实体'
 }
 const sourceBlocks = new WeakMap();
 let documentLinks;
+// Marked removes the quote prefix on every line. Keep the original prefixes
+// alongside the inline tokens so a click or deletion can use source offsets.
+function quoteSpan(raw,start,inline) {
+  const span={start,end:start+raw.length};
+  if (!inline) return span;
+  const lines=raw.split('\n'), prefixes=lines.map(line=>line.match(/^ {0,3}>[ \t]?/)?.[0] ?? '');
+  const text=lines.map((line,i)=>line.slice(prefixes[i].length)).join('\n');
+  if (inline.map(t=>t.raw).join('')!==text) return span;
+  function offset(at) {
+    let start=0;
+    for (const [i,line] of lines.entries()) {
+      at+=prefixes[i].length;
+      if (at<=start+line.length) break;
+      start+=line.length+1;
+    }
+    return at;
+  }
+  return {...span,inline,quote:{text,prefixes,offset}};
+}
 function cleanHTML(markdown) { return sanitize(marked.parse(markdown), file); }
 function renderHistory(turns, expanded, openTurns) {
   const details = document.createElement('details');
@@ -279,7 +298,9 @@ function paint(data, keepScroll = false) {
         if (token.type === 'blockquote') {
           const parts = [...token.raw.matchAll(/^(?:[ \t]{0,3}>[ \t]*)?[^\s>][^\n]*(?:\n(?![ \t]{0,3}>[ \t]*$|[ \t]*$)[^\n]+)*/gm)];
           if (parts.length === el.children.length && [...el.children].every(node => node.tagName === 'P')) {
-            parts.forEach((part, i) => sourceBlocks.set(el.children[i], {start:start+part.index, end:start+part.index+part[0].length}));
+            const paragraphs=token.tokens.filter(t=>t.type==='paragraph');
+            parts.forEach((part,i)=>sourceBlocks.set(el.children[i],
+              quoteSpan(part[0],start+part.index,paragraphs[i]?.tokens)));
           }
         }
         if (token.type === 'list') mapListItems(el,token,data.body.slice(start,end),start);
@@ -859,18 +880,11 @@ article.addEventListener('click', event => {
   let viewportY = event.clientY;
   const caret = document.caretRangeFromPoint(event.clientX, event.clientY);
   if (caret && block.contains(caret.startContainer)) {
-    const nodes = document.createTreeWalker(cell ? td : block, NodeFilter.SHOW_TEXT);
-    let cursor = offset;
-    while (nodes.nextNode()) {
-      const node = nodes.currentNode, at = state.body.indexOf(node.data, cursor);
-      if (at < 0 || at + node.length > (cell?.end ?? span.end)) continue;
-      if (node === caret.startContainer) {
-        offset = at + caret.startOffset;
-        const rect = caret.getBoundingClientRect();
-        if (rect.height) viewportY = rect.top + rect.height / 2;
-        break;
-      }
-      cursor = at + node.length;
+    const hit=pointInSpan(cell ? td : block,cell ?? span,caret.startContainer,caret.startOffset);
+    if (hit!=null) {
+      offset=hit;
+      const rect=caret.getBoundingClientRect();
+      if (rect.height) viewportY=rect.top+rect.height/2;
     }
   }
   if (cell) cell.caret = offset-cell.start;

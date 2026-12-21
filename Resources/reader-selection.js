@@ -47,6 +47,20 @@ function blockRemainder(part, from, to, keepSelected=false) {
     return {prefix:raw.slice(0,at), text:keepSelected ? visible.slice(from,to) : visible.slice(0,from)+visible.slice(to), suffix:raw.slice(at+visible.length)};
   }
   const inline=tokens.map(t=>t.raw).join('');
+  if (span.quote) {
+    const text=inlineRemainder(tokens,from,to,keepSelected);
+    if (text===null) return null;
+    const {prefixes}=span.quote;
+    // Restore only the markers of lines that survive a cross-line selection.
+    const before=visible.slice(0,from).split('\n').length-1;
+    const removed=visible.slice(from,to).split('\n').length-1;
+    let line=keepSelected ? before : 0;
+    const quoted=text.replace(/\n/g,()=>{
+      if (!keepSelected && line===before) line+=removed;
+      return '\n'+(prefixes[++line] ?? '');
+    });
+    return {prefix:prefixes[0],text:quoted,suffix:''};
+  }
   const marker=el.matches('li') ? /^\s*(?:[-+*]|\d+[.)])\s+/.exec(raw)
     : el.matches('h1,h2,h3,h4,h5,h6') ? /^ {0,3}#{1,6}[ \t]+/.exec(raw) : null;
   const start=raw.indexOf(inline,marker?.[0].length ?? 0);
@@ -101,6 +115,14 @@ function deletionForRange(range, replacement=null, cut=false) {
     }
     value=left+(replacement ?? '')+right;
     caret=start+(split ? left.length+(replacement?.length ?? 0) : frame.prefix.length+Math.min(first.from,prefix.text.length));
+    if (!split && first.span.quote) {
+      // Hidden ** delimiters and continuation markers also precede the native caret.
+      const point=sourcePoint(range.startContainer,range.startOffset,true);
+      if (point!=null) {
+        caret=start;
+        while (caret<point && caret<end && state.body[caret]===value[caret-start]) caret++;
+      }
+    }
   }
   let clipboard;
   if (cut) {

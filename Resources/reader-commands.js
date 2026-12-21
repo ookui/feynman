@@ -4,7 +4,10 @@ function sourcePoint(node, offset, strict=false) {
   while(owner && owner!==article && !editableSpan(owner))owner=owner.parentElement;
   const span=owner && editableSpan(owner);
   if(!span)return strict ? null : 0;
-  const raw=state.body.slice(span.start,span.end);
+  return pointInSpan(owner,span,node,offset) ?? (strict ? null : span.start);
+}
+function pointInSpan(owner,span,node,offset) {
+  const raw=span.quote?.text ?? state.body.slice(span.start,span.end);
   const projection=owner.matches('pre') ? {text:raw,offset:n=>n} : ManualHighlight.textProjection(raw);
   const source=projection.text;
   const walker=document.createTreeWalker(owner,NodeFilter.SHOW_TEXT);
@@ -12,14 +15,17 @@ function sourcePoint(node, offset, strict=false) {
   while(walker.nextNode()){
     const n=walker.currentNode,found=source.indexOf(n.data,at);
     if(found<0||found+n.length>source.length)continue;
-    if(n===node)return span.start+projection.offset(found+offset);
+    if(n===node) {
+      const pos=projection.offset(found+offset);
+      return span.start+(span.quote ? span.quote.offset(pos) : pos);
+    }
     at=found+n.length;
     if (n.parentElement.closest('a') && source.startsWith('](',at)) {
       const end=source.indexOf(')',at+2);
       if (end>=0) at=end+1;
     }
   }
-  return strict ? null : span.start;
+  return null;
 }
 function performEditorCommand(command) {
   if(command==='edit.find') return showReaderFind();

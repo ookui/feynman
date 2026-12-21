@@ -243,11 +243,55 @@ import WebKit
         """#)
         guard lists as? Bool == true else { throw Failure("列表编辑测试失败") }
         print("列表通过：输入符号、同级回车、编辑文字对齐、缩进、退回正文和子项归属")
+        let quoteSelection = try await web.evaluateJavaScript(#"""
+          (() => {
+            const quote='> **片段库（Fragment Library）** 是一组分子。\n> 其中有重复文字。\n>还有重复文字。';
+            const body='前文\n\n'+quote+'\n\n后文';
+            render({file:'quote.md',editable:true,body,marks:[],scroll:0});
+            const p=article.querySelector('blockquote p'), node=p.lastChild;
+            const range=document.createRange();
+            for (const word of ['片段','一组','其中','还有']) {
+              const n=word==='片段' ? p.querySelector('strong').firstChild : node;
+              const i=n.data.indexOf(word), at=body.indexOf(word);
+              if (sourcePoint(n,i,true)!==at) return '引用定位错误 '+word;
+              range.setStart(n,i); range.setEnd(n,i+word.length);
+              const step=deletionForRange(range);
+              if (step?.value!==quote.replace(word,'') || step.caret!==at) return '引用删除错误 '+word;
+            }
+            range.setStart(node,node.data.indexOf('分子'));
+            range.setEnd(node,node.data.indexOf('其中')+2);
+            const step=deletionForRange(range);
+            return step?.value===quote.replace('分子。\n> 其中','') && step.caret===body.indexOf('分子');
+          })()
+        """#)
+        guard quoteSelection as? Bool == true else { throw Failure(String(describing:quoteSelection)) }
         web.loadFileURL(resources.appendingPathComponent("markdown.html"), allowingReadAccessTo:resources)
         for _ in 0..<100 {
             if (try? await web.evaluateJavaScript("typeof SimaEditor === 'object' && typeof performEditorCommand === 'function'") as? Bool) == true { break }
             try await Task.sleep(for: .milliseconds(100))
         }
+        let quoteLayout = try await web.evaluateJavaScript(#"""
+          (() => {
+            const body='前文\n\n> **片段库（Fragment Library）** '+ '一段会自动换行的中文。'.repeat(12)+'结束。\n\n后文';
+            const at=body.indexOf('结束');
+            render({file:'quote.md',editID:'quote',editable:true,body,editOffset:at});
+            const field=document.activeElement, mirror=document.querySelector('.sima-text-mirror');
+            const doc=document.querySelector('.sima-document');
+            for (const width of [720,350,580]) {
+              doc.style.width=width+'px';
+              const m=mirror.getBoundingClientRect(), f=field.getBoundingClientRect();
+              const start=el=>el.getBoundingClientRect().left+parseFloat(getComputedStyle(el).paddingLeft);
+              if (Math.abs(start(mirror)-start(field))>.5 || Math.abs(m.right-f.right)>.5 ||
+                  Math.abs(m.top-f.top)>.5 || field.scrollHeight>field.clientHeight+1 ||
+                  mirror.scrollHeight>mirror.clientHeight+1) return '引用光标或换行错位 '+width;
+            }
+            if (!document.execCommand('delete') || editor.getText()!==body.slice(0,at-1)+body.slice(at)) return '引用退格错误';
+            editor.action('edit.undo');
+            return editor.getText()===body && editor.getState().selection.head===at;
+          })()
+        """#)
+        guard quoteLayout as? Bool == true else { throw Failure(String(describing:quoteLayout)) }
+        print("引用通过：粗体与多行定位、划选删除、改变栏宽、退格和撤销")
         let richHighlight = try await web.evaluateJavaScript(#"""
           (() => {
             const body='第一段。\n\n- 第二段含有[链接](feynman:live)。';

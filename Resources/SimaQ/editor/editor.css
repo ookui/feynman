@@ -229,8 +229,9 @@
 .sima-size-actions { display: flex; gap: 6px; justify-content: flex-end; }
 #workspaceShell .sima-size-actions button { padding: 4px 12px; border-radius: 5px; }
 #workspaceShell .sima-size-actions .sima-primary { color: var(--bg); background: var(--accent); }
-.sima-block[data-paragraph-style="quote"] .sima-text-pair { border-inline-start: 3px solid var(--accent); padding-inline-start: 1em; color: var(--muted); }
-.sima-block[data-paragraph-style="quote"] textarea { inset-inline-start: 1em; width: calc(100% - 1em); }
+/* Let the mirror resize the block on reflow. Both layers must wrap at the same inset. */
+.sima-block[data-paragraph-style="quote"] .sima-text-pair { display: block; border-inline-start: 3px solid var(--accent); color: var(--muted); }
+.sima-block[data-paragraph-style="quote"] .sima-text-pair > :is(.sima-text-mirror, textarea) { padding-inline-start: 1em; }
 .sima-block:is([data-paragraph-style="bullet"],[data-paragraph-style="task"],[data-paragraph-style="ordered"]) .sima-text-pair { margin-inline-start: .5em; }
 .sima-document p.sima-tight-item, .sima-document [data-list-lines] > .sima-text-pair { margin: 0; }
 .sima-document li.sima-source-marker { list-style-type: none; }
