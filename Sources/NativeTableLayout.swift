@@ -8,30 +8,66 @@ struct NativeTableGeometry {
     var width: CGFloat { x.last ?? 0 }
     var height: CGFloat { y.last ?? 0 }
 
-    static func widths(for available: CGFloat, measures: [[CGFloat]], fixed: [CGFloat?]) -> [CGFloat] {
-        var widths = [CGFloat](), growth = [CGFloat]()
-        for c in fixed.indices {
-            if let width = fixed[c] { widths.append(width); growth.append(0); continue }
+    static let minimumWidth: CGFloat = 48
+    static let edgeTolerance: CGFloat = 7
+
+    struct Column {
+        let longest: CGFloat
+        let minimum: CGFloat
+        let compact: CGFloat
+        let preferred: CGFloat
+        // Give up a few points of padding before wrapping an almost-fitting label.
+        var snug: CGFloat { max(compact,preferred-6) }
+
+        init(_ c: Int, measures: [[CGFloat]], keepTogether: Bool = false) {
             let heading = measures[0][c]
-            var peak: CGFloat = 0, total: CGFloat = 0
-            for row in measures.dropFirst() { peak = max(peak,row[c]); total += row[c] }
-            let demand = max(heading,(peak + total / CGFloat(max(1,measures.count-1)))/2)
-            let compact = min(48,max(heading,peak))
-            let minimum = max(48,ceil(max(compact,min(72,heading*0.56),min(216,demand*0.4))) + 14)
-            let target = max(minimum, ceil(min(336,max(demand,min(peak,96)))) + 14)
-            widths.append(minimum)
-            growth.append(target-minimum)
-        }
-        let extra = max(0, available - widths.reduce(0,+))
-        let need = growth.reduce(0,+)
-        let automatic = CGFloat(fixed.filter { $0 == nil }.count)
-        if automatic > 0 {
-            for i in widths.indices where fixed[i] == nil {
-                if need > 0 { widths[i] += min(need,extra) * growth[i] / need }
-                widths[i] += max(0,extra-need)/automatic
+            var peak: CGFloat = 0, second: CGFloat = 0, total: CGFloat = 0
+            for row in measures.dropFirst() {
+                second = max(second,min(peak,row[c]))
+                peak = max(peak,row[c])
+                total += row[c]
             }
+            let demand = max(heading,(peak + total / CGFloat(max(1,measures.count-1)))/2)
+            longest = max(heading,peak)
+            minimum = max(minimumWidth,ceil(max(min(48,longest),min(72,heading*0.56),min(216,demand*0.4))) + 14)
+            // A single unusually long entry can use two lines while the
+            // header and every other label still fit on one.
+            let usual = max(heading,second)
+            let wrapOne = !keepTogether && measures.count >= 4 && peak >= 120 && peak > 1.6 * usual
+            let target = wrapOne ? max(usual,peak/2 + 6) : longest
+            preferred = max(minimum,min(648,ceil(target)+22))
+            compact = max(minimum,min(preferred,max(96,min(128,ceil(heading)+16))))
+        }
+    }
+
+    static func widths(for available: CGFloat, columns: [Column], fixed: [CGFloat?]) -> [CGFloat] {
+        var widths = columns.indices.map { fixed[$0] ?? columns[$0].minimum }
+        var extra = available - widths.reduce(0,+)
+        // Fit short labels and figures first. Surplus beyond actual content
+        // stays outside the table, including after a manual resize.
+        let automatic = columns.indices.filter { fixed[$0] == nil }
+        for target in [\Column.compact,\Column.snug,\Column.preferred] where extra > 0 {
+            let need = automatic.reduce(CGFloat.zero) { $0 + columns[$1][keyPath:target] - widths[$1] }
+            guard need > 0 else { continue }
+            let fraction = min(1,extra/need)
+            for c in automatic { widths[c] += fraction * (columns[c][keyPath:target] - widths[c]) }
+            extra -= need
         }
         return widths
+    }
+
+    func resizeColumn(at p: NSPoint) -> Int? {
+        guard p.y >= 0, p.y < height else { return nil }
+        return x.indices.dropFirst().first { abs(x[$0]-p.x) < Self.edgeTolerance }.map { $0-1 }
+    }
+
+    /// Moving a divider in a centered grid also moves the opposite edge.
+    /// Beyond the viewport, only the dragged side moves. Work from the
+    /// original width to keep the transition continuous in both directions.
+    static func resizeDelta(width: CGFloat, viewport: CGFloat, movement: CGFloat) -> CGFloat {
+        let excess = width - viewport
+        let end = (excess > 0 ? excess : excess/2) + movement
+        return ((end > 0 ? end : end*2) - excess).rounded()
     }
 
     mutating func resize(widths: [CGFloat], heights: [CGFloat]) {
@@ -62,12 +98,20 @@ struct NativeTableGeometry {
     }
 }
 
+@MainActor enum NativeLinkHover {
+    static let attributes: [NSAttributedString.Key:Any] = [
+        .backgroundColor: NativeTableStyle.adaptive(0xd7e8fb,0x334e6a),
+        .foregroundColor: NativeTableStyle.adaptive(0x153f70,0xe8f4ff),
+        .underlineStyle: NSUnderlineStyle.single.rawValue
+    ]
+}
+
 @MainActor enum NativeTableStyle {
     static let options: NSString.DrawingOptions = [.usesLineFragmentOrigin,.usesFontLeading]
     static let font = NSFont.monospacedDigitSystemFont(ofSize:12,weight:.regular)
     static let header = NSFont.monospacedDigitSystemFont(ofSize:12,weight:.semibold)
 
-    private static func adaptive(_ light: Int, _ dark: Int) -> NSColor {
+    fileprivate static func adaptive(_ light: Int, _ dark: Int) -> NSColor {
         NSColor(name:nil) { appearance in
             let value = appearance.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua ? dark : light
             return NSColor(srgbRed: CGFloat(value >> 16)/255, green:CGFloat((value >> 8)&255)/255,

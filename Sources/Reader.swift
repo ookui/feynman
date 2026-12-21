@@ -164,6 +164,7 @@ private struct ReaderSurface: NSViewRepresentable {
         UserDefaults.standard.set(max(0, contentView.bounds.minY), forKey: preferencesKey)
     }
     @objc func scrolled() {
+        if !applying, !trackingMouse { text.refreshLinkHover() }
         if !applying, deferredBlocks != nil { scheduleBlockLayout(visibleOnly: true) }
         guard !applying, persistentScroll, primary else { return }
         scrollSave?.cancel()
@@ -227,6 +228,7 @@ private struct ReaderSurface: NSViewRepresentable {
         if text.isEditable != editable { text.isEditable = editable }
         text.noteURL = editable ? try? model.documentURL(path) : nil
         if replacing {
+            text.clearLinkHover()
             dismissImageReference()
             edits.removeAllActions()
             activeLine = nil
@@ -313,6 +315,7 @@ private struct ReaderSurface: NSViewRepresentable {
     }
     func setActiveLine(_ next: NSRange?) {
         guard !text.hasMarkedText(), next != activeLine else { return }
+        text.clearLinkHover()
         let old = activeLine
         activeLine = next
         for range in [old, next].compactMap({ $0 }) where range.location < storage.length {
@@ -350,6 +353,7 @@ private struct ReaderSurface: NSViewRepresentable {
     }
     func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
         guard let replacementString, ensureDraft() else { return false }
+        text.clearLinkHover()
         if !changingBlock && !edits.isUndoing && !edits.isRedoing {
             let start = affectedCharRange.location, end = NSMaxRange(affectedCharRange)
             func boundary(_ index: Int) -> Bool {

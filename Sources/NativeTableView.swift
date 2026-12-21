@@ -27,6 +27,8 @@ import AppKit
     }
     private var model: NativeTableModel
     var markdown: String { model.markdown }
+    var headerSource: String { model.rowSource(0) }
+    var widthPreferenceKey: (() -> String?)?
     var composing: Bool { editing && field.hasMarkedText() }
     private var fixed: [CGFloat?]
     private var active = NativeTableCell()
@@ -36,18 +38,30 @@ import AppKit
     private var switching = false
     private var dirty = false
     private var originalCellRow: String?
-    private var geometry = NativeTableGeometry()
+    private(set) var geometry = NativeTableGeometry()
     private var labels = [[NSAttributedString]]()
     private var measures = [[CGFloat]]()
+    private var sizing = [NativeTableGeometry.Column]()
     private var alignments = [NativeTableModel.Alignment]()
     private var insets = [CGFloat]()
     private var headerExtra: CGFloat = 0
     private var measuredWidth: CGFloat = -1
     private var hit: (cell: NativeTableCell, range: NSRange)?
     private var gap: CGFloat { isEditable ? 14 : 0 }
-    private var currentHeight: CGFloat { geometry.height + gap + toolbarHeight + (geometry.width > measuredWidth ? max(12,NSScroller.scrollerWidth(for:.regular,scrollerStyle:NSScroller.preferredScrollerStyle)) : 0) }
-    private var dragWidth: (column:Int, start:CGFloat, width:CGFloat)?
+    private var currentHeight: CGFloat {
+        let height = geometry.height + gap + toolbarHeight
+        guard geometry.width > measuredWidth else { return height }
+        return height + max(12,NSScroller.scrollerWidth(for:.regular,scrollerStyle:NSScroller.preferredScrollerStyle))
+    }
+    private var dragWidth: (column:Int, start:CGFloat, widths:[CGFloat], total:CGFloat)?
     private var dragStart: NativeTableCell?
+    enum Hover: Equatable {
+        case divider(Int)
+        case link(NativeTableCell, NSRange)
+    }
+    private(set) var hovered: Hover?
+    private var linkedCells = Set<NativeTableCell>()
+    private var linkLayout: (label:NSAttributedString, storage:NSTextStorage, container:NSTextContainer)?
     override var isFlipped: Bool { true }
 
     init(markdown: String, onChange: @escaping (String) -> Void, onExit: @escaping (Int) -> Void) {
@@ -67,6 +81,9 @@ import AppKit
         scroller.horizontalScrollElasticity = .none
         scroller.verticalScrollElasticity = .none
         scroller.documentView = canvas
+        scroller.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self,selector:#selector(refreshHover),
+            name:NSView.boundsDidChangeNotification,object:scroller.contentView)
         addSubview(scroller)
         let lang = Bundle.main.preferredLocalizations.first ?? "en"
         let titles = lang.hasPrefix("zh-Hant") ? ["＋列","＋欄","表格操作 ⋯"] :
@@ -111,8 +128,28 @@ import AppKit
     }
     required init?(coder: NSCoder) { nil }
 
+    func restoreWidths() {
+        fixed = Array(repeating:nil,count:model.columnCount)
+        measuredWidth = -1
+        guard let key = widthPreferenceKey?(), let widths = UserDefaults.standard.array(forKey:key) as? [Double],
+              widths.count == model.columnCount else { return }
+        fixed = widths.map { $0.isFinite && $0 >= NativeTableGeometry.minimumWidth ? CGFloat($0) : nil }
+    }
+
+    private func saveWidths() {
+        guard let key = widthPreferenceKey?() else { return }
+        if fixed.allSatisfy({ $0 == nil }) { UserDefaults.standard.removeObject(forKey:key) }
+        else { UserDefaults.standard.set(fixed.map { Double($0 ?? 0) },forKey:key) }
+    }
+
     private func label(_ row: Int, _ column: Int) -> NSAttributedString {
-        NativeTableStyle.label(model[row,column],header:row == 0,align:alignments[column])
+        let value = NativeTableStyle.label(model[row,column],header:row == 0,align:alignments[column])
+        let cell = NativeTableCell(row:row,column:column)
+        linkedCells.remove(cell)
+        value.enumerateAttribute(.link,in:NSRange(location:0,length:value.length),options:.longestEffectiveRangeNotRequired) { link,_,stop in
+            if link != nil { self.linkedCells.insert(cell); stop.pointee = true }
+        }
+        return value
     }
     private func alignColumn(_ column: Int) {
         let display = NativeTableStyle.displayAlignment(model.alignments[column],labels:labels,column:column)
@@ -128,12 +165,20 @@ import AppKit
     private func textRect(_ cell: NativeTableCell) -> NSRect {
         geometry.rect(cell).insetBy(dx:insets[cell.column],dy:5 + (cell.row == 0 ? headerExtra/2 : 0))
     }
+    private func columnSizing(_ c: Int) -> NativeTableGeometry.Column {
+        NativeTableGeometry.Column(c,measures:measures,keepTogether:alignments[c] == .right)
+    }
     private func reloadLabels() {
+        dragWidth = nil
+        hovered = nil
+        linkedCells.removeAll(keepingCapacity:true)
+        linkLayout = nil
         passages.removeAll()
         alignments = model.alignments
         labels = (0..<model.rowCount).map { r in (0..<model.columnCount).map { label(r,$0) } }
         for c in alignments.indices { alignColumn(c) }
         measures = labels.map { $0.map { ceil($0.size().width) } }
+        sizing = alignments.indices.map(columnSizing)
         measuredWidth = -1
         dirty = false
     }
@@ -156,7 +201,7 @@ import AppKit
         let viewport = max(1,floor(width))
         if measuredWidth != viewport {
             measuredWidth = viewport
-            let columns = NativeTableGeometry.widths(for:viewport,measures:measures,fixed:fixed)
+            let columns = NativeTableGeometry.widths(for:viewport,columns:sizing,fixed:fixed)
             // Measure against exactly the same pixel boundaries used when drawing.
             var right: CGFloat = 0
             let rounded = columns.map { width -> CGFloat in
@@ -165,8 +210,7 @@ import AppKit
                 return right.rounded() - start
             }
             insets = rounded.indices.map { c in
-                let longest = measures.reduce(CGFloat.zero) { max($0,$1[c]) }
-                return NativeTableStyle.inset(width:rounded[c],longest:longest)
+                NativeTableStyle.inset(width:rounded[c],longest:sizing[c].longest)
             }
             headerExtra = viewport >= 520 && right.rounded() <= viewport ? 4 : 0
             let heights = (0..<model.rowCount).map { rowHeight($0,widths:rounded) }
@@ -182,13 +226,17 @@ import AppKit
         updateFrames()
     }
     private func updateFrames() {
-        scroller.frame = NSRect(x:0,y:toolbarHeight,width:bounds.width,height:max(0,bounds.height-gap-toolbarHeight))
+        // Center the visible grid, excluding the extra hit area at its right.
+        let leading = max(0,floor((bounds.width-geometry.width)/2))
+        let viewport = max(0,bounds.width-leading)
+        let extent = max(geometry.width,min(viewport,geometry.width+NativeTableGeometry.edgeTolerance))
+        scroller.frame = NSRect(x:leading,y:toolbarHeight,width:min(viewport,extent),height:max(0,bounds.height-gap-toolbarHeight))
         let size = toolbar.fittingSize
-        toolbar.frame = NSRect(x:max(0,bounds.width-size.width),y:0,width:min(bounds.width,size.width),height:toolbarHeight)
+        let right = min(bounds.width,leading+geometry.width)
+        toolbar.frame = NSRect(x:max(0,right-size.width),y:0,width:min(bounds.width,size.width),height:toolbarHeight)
         toolbar.isHidden = !isEditable || (!inside && !editing)
-        canvas.setFrameSize(NSSize(width:geometry.width,height:geometry.height))
+        canvas.setFrameSize(NSSize(width:extent,height:geometry.height))
         if editing { field.frame = textRect(active) }
-        window?.invalidateCursorRects(for:canvas)
     }
     private func reflow() {
         let oldHeight = currentHeight
@@ -215,10 +263,11 @@ import AppKit
         let oldHeight = currentHeight
         switching = true
         editing = false
+        let changedHeader = headerSource != incoming.rowSource(0)
         model = incoming
         anchor = nil
         active = model.clamped(active)
-        if fixed.count != model.columnCount { fixed = Array(repeating:nil,count:model.columnCount) }
+        if changedHeader || fixed.count != model.columnCount { restoreWidths() }
         hit = nil
         reloadLabels()
         _ = height(for:bounds.width)
@@ -249,6 +298,7 @@ import AppKit
     }
 
     func setPassages(_ ranges: [(NSRange,NSColor)]) {
+        if case .link = hovered { hovered = nil }
         passages.removeAll()
         for (range,color) in ranges where range.location != NSNotFound && range.length > 0 {
             model.enumerateCells(in:range) { cell, local, source in
@@ -279,6 +329,7 @@ import AppKit
     }
     private func begin(_ cell: NativeTableCell, offset: Int? = nil) {
         guard isEditable, !model.markdown.isEmpty, canEdit() else { return }
+        setHover(nil)
         if editing && active == cell && !field.isHidden {
             if let offset { select(offset) }
             return
@@ -329,6 +380,8 @@ import AppKit
             labels[r][c] = label(r,c)
             alignColumn(c)
             measures[r][c] = ceil(labels[r][c].size().width)
+            sizing[c] = columnSizing(c)
+            if r == 0, fixed.contains(where: { $0 != nil }) { saveWidths() }
             dirty = false
         }
         reflow()
@@ -386,6 +439,7 @@ import AppKit
         _ = height(for:bounds.width)
         updateFrames()
         onChange(markdown)
+        if fixed.contains(where: { $0 != nil }) { saveWidths() }
         if oldHeight != currentHeight { onHeightChange?() }
         begin(active)
     }
@@ -401,6 +455,7 @@ import AppKit
         case "edit.paste": return pasteBoard()
         case "resetWidths":
             fixed = Array(repeating:nil,count:model.columnCount)
+            saveWidths()
             reflow()
             return true
         default: break
@@ -610,13 +665,18 @@ import AppKit
                 }
                 if editing && cell == active { continue }
                 var label = labels[row][column]
-                if hit?.cell == cell || passages[cell] != nil {
+                let hoverRange: NSRange?
+                if case .link(cell,let range) = hovered { hoverRange = range } else { hoverRange = nil }
+                if hit?.cell == cell || passages[cell] != nil || hoverRange != nil {
                     let marked = NSMutableAttributedString(attributedString:label)
                     for item in passages[cell] ?? [] where NSMaxRange(item.visible) <= marked.length {
                         marked.addAttributes([.backgroundColor:item.color,.foregroundColor:NativeTableStyle.markedInk],range:item.visible)
                     }
                     if let hit, hit.cell == cell {
                         marked.addAttributes([.backgroundColor:NSColor.systemYellow,.foregroundColor:NativeTableStyle.markedInk],range:projected(hit.range,in:cell))
+                    }
+                    if let hoverRange, NSMaxRange(hoverRange) <= marked.length {
+                        marked.addAttributes(NativeLinkHover.attributes,range:hoverRange)
                     }
                     label = marked
                 }
@@ -633,56 +693,103 @@ import AppKit
             NativeTableStyle.selectionEdge.setStroke()
             NSBezierPath(rect:start.union(end).insetBy(dx:0.5,dy:0.5)).stroke()
         }
+        if case .divider(let column) = hovered {
+            NativeTableStyle.selectionEdge.setFill()
+            let x = min(geometry.width-2,geometry.x[column+1]-1)
+            NSRect(x:x,y:0,width:2,height:geometry.height).fill()
+        }
     }
 
-    private func textIndex(at p: NSPoint, cell: NativeTableCell) -> Int? {
+    // Share the same glyph hit test for hovering and clicking. Cache only the
+    // current cell's layout so long linked paragraphs are not typeset per move.
+    private func linkHit(at p: NSPoint, cell: NativeTableCell) -> (range:NSRange, passage:Int?, href:String?)? {
+        guard !editing || cell != active,
+              (onLink != nil && linkedCells.contains(cell)) || (onPassage != nil && passages[cell] != nil) else { return nil }
         let label = labels[cell.row][cell.column]
         guard label.length > 0 else { return nil }
         let area = textRect(cell)
         guard area.contains(p) else { return nil }
-        let storage = NSTextStorage(attributedString:label)
-        let layout = NSLayoutManager()
-        let container = NSTextContainer(size:area.size)
-        container.lineFragmentPadding = 0
-        storage.addLayoutManager(layout)
-        layout.addTextContainer(container)
+        if linkLayout?.label !== label || linkLayout?.container.size != area.size {
+            let storage = NSTextStorage(attributedString:label)
+            let layout = NSLayoutManager()
+            let container = NSTextContainer(size:area.size)
+            container.lineFragmentPadding = 0
+            storage.addLayoutManager(layout)
+            layout.addTextContainer(container)
+            linkLayout = (label,storage,container)
+        }
+        guard let container = linkLayout?.container, let layout = container.layoutManager else { return nil }
         let point = NSPoint(x:p.x-area.minX,y:p.y-area.minY)
         let glyph = layout.glyphIndex(for:point,in:container)
         guard glyph < layout.numberOfGlyphs,
               layout.boundingRect(forGlyphRange:NSRange(location:glyph,length:1),in:container).contains(point) else { return nil }
         let index = layout.characterIndexForGlyph(at:glyph)
         guard index < label.length else { return nil }
-        return index
-    }
-    fileprivate func resetCursors() {
-        guard geometry.y.count > 1 else { return }
-        canvas.addCursorRect(canvas.visibleRect,cursor:isEditable ? .iBeam : .arrow)
-        for edge in geometry.x.dropFirst() {
-            let rect = NSRect(x:edge-5,y:0,width:9,height:geometry.y[1])
-            canvas.addCursorRect(rect,cursor:.resizeLeftRight)
+        var range = NSRange()
+        let href = onLink == nil ? nil : label.attribute(.link,at:index,longestEffectiveRange:&range,
+                                                         in:NSRange(location:0,length:label.length)) as? String
+        if onPassage != nil, let item = passages[cell]?.first(where:{ NSLocationInRange(index,$0.visible) }) {
+            return (item.visible,item.source.location + min(item.source.length-1,index-item.visible.location),href)
         }
+        guard let href else { return nil }
+        return (range,nil,href)
+    }
+    private func setHover(_ next: Hover?) {
+        guard hovered != next else { return }
+        for item in [hovered,next] {
+            switch item {
+            case .divider(let c):
+                canvas.setNeedsDisplay(NSRect(x:geometry.x[c+1]-3,y:0,width:6,height:geometry.height))
+            case .link(let cell,_): canvas.setNeedsDisplay(geometry.rect(cell))
+            case nil: break
+            }
+        }
+        hovered = next
+    }
+    fileprivate func updateHover(at point: NSPoint?) {
+        if let drag = dragWidth {
+            setHover(.divider(drag.column))
+            NSCursor.resizeLeftRight.set()
+            return
+        }
+        guard let point, canvas.visibleRect.contains(point) else { setHover(nil); return }
+        if let column = geometry.resizeColumn(at:point) {
+            setHover(.divider(column))
+            NSCursor.resizeLeftRight.set()
+        } else if let cell = geometry.at(point), let link = linkHit(at:point,cell:cell) {
+            setHover(.link(cell,link.range))
+            NSCursor.pointingHand.set()
+        } else {
+            setHover(nil)
+            (isEditable && point.x < geometry.width ? NSCursor.iBeam : NSCursor.arrow).set()
+        }
+    }
+    @objc func refreshHover() {
+        guard let window, window.isKeyWindow, dragWidth == nil, dragStart == nil else { return }
+        updateHover(at:canvas.convert(window.mouseLocationOutsideOfEventStream,from:nil))
     }
     fileprivate func mouseAction(_ event: NSEvent) {
         let point = canvas.convert(event.locationInWindow,from:nil)
         switch event.type {
         case .leftMouseDown:
             dragStart = nil; dragWidth = nil
-            guard let cell = geometry.at(point) else { return }
-            if cell.row == 0, let edge = geometry.x.indices.dropFirst().first(where: { abs(geometry.x[$0]-point.x) < 5 }) {
-                if event.clickCount >= 2 { fixed[edge-1] = nil; reflow() }
-                else { dragWidth = (edge-1,event.locationInWindow.x,geometry.x[edge]-geometry.x[edge-1]) }
+            if let column = geometry.resizeColumn(at:point) {
+                if event.clickCount >= 2 {
+                    fixed[column] = nil
+                    saveWidths()
+                    reflow()
+                } else {
+                    let widths = fixed.indices.map { geometry.x[$0+1] - geometry.x[$0] }
+                    dragWidth = (column,event.locationInWindow.x,widths,geometry.width)
+                }
+                updateHover(at:canvas.convert(event.locationInWindow,from:nil))
                 return
             }
+            guard let cell = geometry.at(point) else { return }
             if event.modifierFlags.contains(.shift) { selectRectangle(from:anchor ?? active,to:cell); return }
-            if (passages[cell] != nil || model[cell.row,cell.column].contains("[")),
-               let index = textIndex(at:point,cell:cell) {
-                for item in passages[cell] ?? [] where NSLocationInRange(index,item.visible) {
-                    if onPassage?(item.source.location + min(item.source.length-1,index-item.visible.location)) == true { return }
-                }
-                if let onLink, let href = labels[cell.row][cell.column].attribute(.link,at:index,effectiveRange:nil) as? String {
-                    onLink(href)
-                    return
-                }
+            if let link = linkHit(at:point,cell:cell) {
+                if let offset = link.passage, onPassage?(offset) == true { return }
+                if let href = link.href { onLink?(href); return }
             }
             dragStart = cell
             if isEditable {
@@ -695,13 +802,25 @@ import AppKit
             } else { selectRectangle(from:cell,to:cell) }
         case .leftMouseDragged:
             if let drag = dragWidth {
-                fixed[drag.column] = max(48,drag.width+event.locationInWindow.x-drag.start)
-                reflow()
+                let delta = NativeTableGeometry.resizeDelta(width:drag.total,viewport:measuredWidth,
+                                                            movement:event.locationInWindow.x-drag.start)
+                let width = max(NativeTableGeometry.minimumWidth,drag.widths[drag.column]+delta)
+                if width != geometry.x[drag.column+1]-geometry.x[drag.column] {
+                    // Recenter the grid while preserving all other column widths.
+                    fixed = drag.widths.map { $0 }
+                    fixed[drag.column] = width
+                    reflow()
+                }
+                updateHover(at:point)
             } else if let start = dragStart, let next = geometry.at(point), next != start || anchor != nil {
                 selectRectangle(from:start,to:next)
                 canvas.autoscroll(with:event)
             }
-        case .leftMouseUp: dragWidth = nil; dragStart = nil
+        case .leftMouseUp:
+            if dragWidth != nil { saveWidths() }
+            dragWidth = nil
+            dragStart = nil
+            updateHover(at:point)
         default: break
         }
     }
@@ -713,7 +832,7 @@ import AppKit
         hover = area
     }
     override func mouseEntered(with event: NSEvent) { inside = true; toolbar.isHidden = !isEditable }
-    override func mouseExited(with event: NSEvent) { inside = false; toolbar.isHidden = !editing }
+    override func mouseExited(with event: NSEvent) { inside = false; toolbar.isHidden = !editing; updateHover(at:nil) }
     @objc private func toolbarClick(_ button: NSButton) {
         if button.tag == 2 { actionMenu().popUp(positioning:nil,at:.init(x:0,y:button.bounds.maxY),in:button) }
         else { perform(command:button.tag == 0 ? "rowBelow" : "columnRight") }
@@ -766,10 +885,22 @@ import AppKit
 
 @MainActor private final class TableCanvas: NSView {
     weak var table: NativeTableView?
+    private var tracking: NSTrackingArea?
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func draw(_ dirtyRect: NSRect) { table?.drawCells(dirtyRect) }
-    override func resetCursorRects() { table?.resetCursors() }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect:.zero,options:[.inVisibleRect,.activeInKeyWindow,.mouseEnteredAndExited,.mouseMoved,.cursorUpdate],
+                                  owner:self,userInfo:nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+    override func cursorUpdate(with event:NSEvent) { table?.updateHover(at:convert(event.locationInWindow,from:nil)) }
+    override func mouseMoved(with event:NSEvent) { cursorUpdate(with:event) }
+    override func mouseEntered(with event:NSEvent) { cursorUpdate(with:event) }
+    override func mouseExited(with event:NSEvent) { table?.updateHover(at:nil) }
     override func mouseDown(with event: NSEvent) { table?.mouseAction(event) }
     override func mouseDragged(with event: NSEvent) { table?.mouseAction(event) }
     override func mouseUp(with event: NSEvent) { table?.mouseAction(event) }

@@ -23,13 +23,20 @@ extension NativeReaderView {
         }
     }
 
-    private func displayPassages() {
+    // On mouse exit restore just the old link, including overlapping search
+    // and passage colors, without repainting the entire note.
+    func displayPassages(in previousHover: NSRange? = nil) {
         guard let layout = text.layoutManager, storage.length > 0 else { return }
+        let scope = NSIntersectionRange(previousHover ?? documentRange, documentRange)
+        guard scope.length > 0 else { return }
+        if previousHover != nil { layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange:scope) }
         // Temporary attributes never enter Markdown, the undo manager or IME.
         for key in [NSAttributedString.Key.backgroundColor, .underlineColor, .underlineStyle, .toolTip] {
-            layout.removeTemporaryAttribute(key, forCharacterRange: documentRange)
+            layout.removeTemporaryAttribute(key, forCharacterRange: scope)
         }
         for (range, mark) in passages where NSMaxRange(range) <= storage.length {
+            let overlap = NSIntersectionRange(range, scope)
+            guard overlap.length > 0 else { continue }
             let focused = mark.anchor == model.focus
             let attrs: [NSAttributedString.Key:Any] = [
                 .backgroundColor: color(for: mark),
@@ -37,12 +44,16 @@ extension NativeReaderView {
                 .underlineStyle: focused ? NSUnderlineStyle.thick.rawValue : NSUnderlineStyle.single.rawValue,
                 .toolTip: mark.title
             ]
-            layout.addTemporaryAttributes(attrs, forCharacterRange: range)
+            layout.addTemporaryAttributes(attrs, forCharacterRange: overlap)
         }
         if let searchRange, searchRange.length > 0, NSMaxRange(searchRange) <= storage.length {
-            layout.addTemporaryAttribute(.backgroundColor,
-                value: NSColor(srgbRed: 0.95, green: 0.796, blue: 0.447, alpha: 1), forCharacterRange: searchRange)
+            let overlap = NSIntersectionRange(searchRange, scope)
+            if overlap.length > 0 {
+                layout.addTemporaryAttribute(.backgroundColor,
+                    value: NSColor(srgbRed: 0.95, green: 0.796, blue: 0.447, alpha: 1), forCharacterRange: overlap)
+            }
         }
+        text.drawLinkHover()
     }
 
     func refreshPassages() {

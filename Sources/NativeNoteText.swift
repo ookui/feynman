@@ -2,6 +2,97 @@ import AppKit
 
 @MainActor final class NativeNoteText: NoteTextView {
     weak var owner: NativeReaderView?
+    private var linkTracking: NSTrackingArea?
+    private var hoveredLink: NSRange?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let linkTracking { removeTrackingArea(linkTracking) }
+        let area = NSTrackingArea(rect:.zero, options:[.activeInKeyWindow, .inVisibleRect,
+            .mouseEnteredAndExited, .mouseMoved, .cursorUpdate], owner:self, userInfo:nil)
+        addTrackingArea(area)
+        linkTracking = area
+    }
+
+    // An insertion point can fall after the last letter of a link, or before
+    // the first letter while the pointer is still in the margin.
+    private func linkHit(at point: NSPoint) -> (index: Int, range: NSRange, href: String?)? {
+        guard let owner, let layout = layoutManager, let container = textContainer,
+              owner.storage.length > 0, !hasMarkedText() else { return nil }
+        let p = NSPoint(x:point.x - textContainerOrigin.x, y:point.y - textContainerOrigin.y)
+        let glyph = layout.glyphIndex(for:p, in:container)
+        guard glyph != NSNotFound, layout.isValidGlyphIndex(glyph) else { return nil }
+        let index = layout.characterIndexForGlyph(at:glyph)
+        guard index < owner.storage.length,
+              owner.storage.attribute(NativeMarkdown.hiddenKey, at:index, effectiveRange:nil) == nil else { return nil }
+        var range = NSRange()
+        let target = owner.storage.attribute(.link, at:index, effectiveRange:nil)
+        let href = (target as? URL)?.absoluteString ?? target as? String
+        if href != nil {
+            _ = owner.storage.attribute(.link, at:index, longestEffectiveRange:&range, in:owner.documentRange)
+        } else {
+            guard let (span, _) = owner.passages.last(where:{ NSLocationInRange(index, $0.0) }) else { return nil }
+            range = span
+        }
+        guard layout.boundingRect(forGlyphRange:NSRange(location:glyph,length:1), in:container).contains(p)
+        else { return nil }
+        return (index, range, href)
+    }
+
+    func clearLinkHover() {
+        guard let old = hoveredLink else { return }
+        hoveredLink = nil
+        owner?.displayPassages(in:old)
+    }
+    private func updateLinkHover(at point: NSPoint, event: NSEvent? = nil) {
+        // The table, its text field, media controls and extraction bar own their cursors.
+        guard visibleRect.contains(point) else { clearLinkHover(); return }
+        var hit = hitTest(convert(point, to:superview))
+        // NSTextView can return nil in the empty margin within its visible rect.
+        guard hit == nil || hit === self else {
+            clearLinkHover()
+            if event == nil {
+                while let child = hit, child !== self {
+                    if let table = child as? NativeTableView { table.refreshHover(); break }
+                    hit = child.superview
+                }
+            }
+            return
+        }
+        if let event {
+            if event.type == .mouseMoved { super.mouseMoved(with:event) }
+            if event.type == .mouseEntered { super.mouseEntered(with:event) }
+        }
+        let range = linkHit(at:point)?.range
+        (range == nil ? NSCursor.iBeam : NSCursor.pointingHand).set()
+        guard range != hoveredLink else { return }
+        clearLinkHover()
+        hoveredLink = range
+        drawLinkHover()
+    }
+    func drawLinkHover() {
+        guard let range = hoveredLink, let textStorage, NSMaxRange(range) <= textStorage.length else { return }
+        textStorage.enumerateAttribute(NativeMarkdown.hiddenKey, in:range) { hidden, span, _ in
+            if hidden == nil { self.layoutManager?.addTemporaryAttributes(NativeLinkHover.attributes, forCharacterRange:span) }
+        }
+    }
+    func refreshLinkHover() {
+        guard let window, window.isKeyWindow, NSEvent.pressedMouseButtons == 0 else { clearLinkHover(); return }
+        updateLinkHover(at:convert(window.mouseLocationOutsideOfEventStream, from:nil))
+    }
+    override func mouseEntered(with event: NSEvent) {
+        updateLinkHover(at:convert(event.locationInWindow, from:nil), event:event)
+    }
+    override func mouseMoved(with event: NSEvent) {
+        updateLinkHover(at:convert(event.locationInWindow, from:nil), event:event)
+    }
+    override func cursorUpdate(with event: NSEvent) {
+        updateLinkHover(at:convert(event.locationInWindow, from:nil), event:event)
+    }
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with:event)
+        if event.trackingArea === linkTracking { clearLinkHover() }
+    }
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         NativeInlineMath.draw(in:self,dirtyRect:dirtyRect)
@@ -17,15 +108,15 @@ import AppKit
         let point = convert(event.locationInWindow, from:nil)
         let path = owner.path
         let index = characterIndexForInsertion(at:point)
+        let hit = linkHit(at:point)
+        clearLinkHover()
         if event.clickCount == 1, owner.toggleTask(at:index) { return }
         if event.clickCount == 1, event.modifierFlags.intersection([.shift,.option,.command]).isEmpty,
-           owner.openPassage(at:index) { return }
+           let hit, owner.openPassage(at:hit.index) { return }
         owner.trackingMouse = true
         defer { owner.trackingMouse = false }
         owner.focusedTable = nil
-        let link = index < owner.storage.length && owner.storage.attribute(.link,at:index,effectiveRange:nil) != nil
-        if link && event.clickCount == 1 && !event.modifierFlags.contains(.shift),
-           let href = owner.storage.attribute(.link,at:index,effectiveRange:nil) as? String {
+        if event.clickCount == 1, !event.modifierFlags.contains(.shift), let href = hit?.href {
             owner.follow(href)
             return
         }
@@ -35,7 +126,7 @@ import AppKit
         if range.length > 0 {
             owner.setActiveLine(nil)
             if owner.extract { owner.showExtraction(for:range) }
-        } else if !link, isEditable, owner.ensureDraft() {
+        } else if hit?.href == nil, isEditable, owner.ensureDraft() {
             if let block = owner.blocks.first(where: { NSLocationInRange(range.location,$0.range) }) {
                 if let table = block.view as? NativeTableView { table.focus(at:range.location-block.range.location) }
                 else { owner.focusText(at:NSMaxRange(block.range)) }

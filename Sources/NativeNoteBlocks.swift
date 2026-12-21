@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 
 /// The text store always contains the original source. Block subviews cover
 /// reserved line fragments, so no attachment placeholder can leak into a file.
@@ -110,6 +111,18 @@ extension NativeReaderView {
                 self.exit(block, direction: direction)
             })
             table.isEditable = editable
+            // Keep layout preferences local. Body edits and paragraphs added
+            // above the table must not change its identity.
+            table.widthPreferenceKey = { [weak self, weak table] in
+                guard let self, let table, self.primary, !self.path.isEmpty else { return nil }
+                let header = table.headerSource
+                let ordinal = self.blocks.prefix { $0.view !== table }.filter {
+                    ($0.view as? NativeTableView)?.headerSource == header
+                }.count
+                let identity = [self.projectID,self.path,header,String(ordinal)].joined(separator:"\u{1f}")
+                return "tableWidths." + Data(SHA256.hash(data:Data(identity.utf8))).base64EncodedString()
+            }
+            table.restoreWidths()
             table.canEdit = { [weak self, weak block] in
                 guard let self, let block, !self.text.hasMarkedText(),
                       self.blocks.contains(where: { $0 === block }),

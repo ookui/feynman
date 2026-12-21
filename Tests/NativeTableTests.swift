@@ -45,18 +45,46 @@ import AppKit
         precondition(NativeTableModel("a|b\n---|---|---") == nil)
         let narrow: [[CGFloat]] = [[30,54,42,65,42,42,42,42,48],[24,35,24,35,35,35,35,35,1400]]
         var automatic = Array<CGFloat?>(repeating:nil,count:9)
-        let compact = NativeTableGeometry.widths(for:450,measures:narrow,fixed:automatic)
+        let columns = automatic.indices.map { NativeTableGeometry.Column($0,measures:narrow) }
+        let compact = NativeTableGeometry.widths(for:450,columns:columns,fixed:automatic)
         precondition(compact[8] >= 200 && compact[8] > 3*compact[2] && compact.reduce(0,+) > 450)
-        let wide = NativeTableGeometry.widths(for:1100,measures:narrow,fixed:automatic)
+        let wide = NativeTableGeometry.widths(for:1100,columns:columns,fixed:automatic)
         precondition(wide[8] > compact[8] && abs(wide.reduce(0,+) - 1100) < 1)
         automatic[8] = 327
         for width: CGFloat in [450,1100] {
-            precondition(NativeTableGeometry.widths(for:width,measures:narrow,fixed:automatic)[8] == 327)
+            precondition(NativeTableGeometry.widths(for:width,columns:columns,fixed:automatic)[8] == 327)
+        }
+        let short = [0,1].map { NativeTableGeometry.Column($0,measures:[[24,24],[72,96]]) }
+        let fitted = NativeTableGeometry.widths(for:1120,columns:short,fixed:[nil,nil])
+        precondition(fitted[0] >= 86 && fitted[1] >= 110 && fitted.reduce(0,+) < 240)
+        // Repeated short values with one long explanation in columns 3–5.
+        let sample: [[CGFloat]] = [[48,99,36,48,48,120],[60,27,24,24,24,96],[86,27,24,24,24,12],
+                                   [84,27,24,203,24,144],[132,27,144,108,144,133]]
+        let mixed = sample[0].indices.map { NativeTableGeometry.Column($0,measures:sample) }
+        let auto = Array<CGFloat?>(repeating:nil,count:6)
+        let smallGrid = NativeTableGeometry.widths(for:998,columns:mixed,fixed:auto)
+        precondition((740...800).contains(smallGrid.reduce(0,+)) && smallGrid[0] >= 146 && smallGrid[1] >= 113)
+        precondition(smallGrid[2] <= 105 && smallGrid[3] <= 140 && smallGrid[4] <= 105)
+        precondition(NativeTableGeometry.widths(for:748,columns:mixed,fixed:auto)[0] >= 146)
+        precondition(NativeTableGeometry.Column(2,measures:sample,keepTogether:true).preferred >= 158)
+        let repeated: [[CGFloat]] = [[24],[144],[24],[144]]
+        precondition(NativeTableGeometry.Column(0,measures:repeated).preferred >= 158)
+        for start: CGFloat in [740,741,976,1176] {
+            for end: CGFloat in [640,740,976,980,1176] {
+                func right(_ width:CGFloat) -> CGFloat { width + max(0,(976-width)/2) }
+                let dx = right(end)-right(start)
+                precondition(start+NativeTableGeometry.resizeDelta(width:start,viewport:976,movement:dx) == end)
+            }
         }
         var geometry = NativeTableGeometry()
         geometry.resize(widths:[50,100],heights:[30,42])
         precondition(geometry.at(.init(x:49.9,y:30)) == .init(row:1,column:0))
         precondition(geometry.at(.init(x:150,y:60)) == nil)
+        precondition(geometry.resizeColumn(at:.init(x:44,y:0)) == 0)
+        precondition(geometry.resizeColumn(at:.init(x:56,y:71)) == 0)
+        precondition(geometry.resizeColumn(at:.init(x:150,y:70)) == 1)
+        precondition(geometry.resizeColumn(at:.init(x:42,y:70)) == nil)
+        precondition(geometry.resizeColumn(at:.init(x:50,y:72)) == nil)
         geometry.update(row:0,height:55)
         precondition(geometry.rect(.init(row:1,column:1)) == .init(x:50,y:55,width:100,height:42))
         print("通过表格源文保留、UTF-16 定位、转义、短行、矩形粘贴、行列与对齐、自动和固定列宽")
