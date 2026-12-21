@@ -31,12 +31,9 @@ li.editing-list-item > textarea{display:inline-block;vertical-align:top}
 .paragraph-source{display:block;width:100%;min-height:1.83em;padding:0;border:0;outline:0;resize:none;overflow:hidden;background:transparent;color:inherit;font:inherit;line-height:inherit;overflow-wrap:anywhere;caret-color:#385b87}
 
 .paragraph-measure{position:absolute;top:0;left:0;width:100%;visibility:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:inherit}
-/* Shared grid geometry keeps the columns in place when a reading table becomes editable. */
-.note-table-scroll,.sima-table-scroll{max-width:100%;overflow-x:auto;padding:2px 0 6px}
-.note-table-scroll,.sima-table-block{margin:1em 0}
-article table,.sima-table-block,.sima-table,.history-answer table{font-size:12px}
-.note-table-scroll>table,.sima-table{display:table;width:100%;min-width:240px;line-height:1.55}
-.note-table-scroll :is(th,td),.sima-table :is(th,td){padding:5px 8px;min-width:64px;vertical-align:top;border-color:#d2d2d2}
+.note-table-scroll,.sima-table-block{margin-block:1em}
+article table,.history-answer table{font-size:12px}
+.note-table-scroll :is(th,td),.sima-table :is(th,td){border-color:#d2d2d2}
 .sima-table-cell-input{font:inherit;line-height:inherit}
 
 /* Reuse the space below the grid for an ordinary paragraph, including before question history. */

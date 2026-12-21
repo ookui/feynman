@@ -1,0 +1,237 @@
+import AppKit
+
+/// Render the common declarative SVG animations found in research notes
+/// without running scripts or loading resources from the document. Each
+/// animated view owns its XML tree. Static images go straight to ImageIO.
+actor NativeMediaSVG {
+    private let document: XMLDocument
+    private let animations: [Animation]
+    private var completed = false
+
+    private static func xml(_ bytes: Data) throws -> XMLDocument {
+        guard !bytes.isEmpty, bytes.range(of:Data("<!ENTITY".utf8)) == nil else { throw Failure("无效 SVG。") }
+        let document = try XMLDocument(data:bytes,options:.nodeLoadExternalEntitiesNever)
+        guard let root = document.rootElement(), root.localName == "svg" else { throw Failure("无效 SVG 图像。") }
+        document.dtd = nil
+        if root.namespace(forPrefix:"") == nil {
+            root.addNamespace(XMLNode.namespace(withName:"",stringValue:"http://www.w3.org/2000/svg") as! XMLNode)
+        }
+        return document
+    }
+
+    static func presentationData(_ data:Data) throws -> Data {
+        let document = try xml(data)
+        // Never hand scripts, remote references or a local file path to the decoder.
+        for element in try document.nodes(forXPath:"//*").compactMap({$0 as? XMLElement}) {
+            let tag = element.localName?.lowercased()
+            if ["script","foreignobject"].contains(tag) { element.detach(); continue }
+            if tag == "style", let style = element.stringValue, unsafeStyle(style) { element.detach(); continue }
+            for attr in element.attributes ?? [] {
+                guard let name = attr.localName?.lowercased(), let raw = attr.stringValue else { continue }
+                let value = raw.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+                if name.hasPrefix("on") || name == "base" || unsafeStyle(value) ||
+                    (name == "href" && !value.hasPrefix("#") && !value.hasPrefix("data:image/")) {
+                    attr.detach()
+                }
+            }
+        }
+        guard let root = document.rootElement() else { throw Failure("无法解析 SVG。") }
+        return Data(root.xmlString(options:.nodeCompactEmptyElement).utf8)
+    }
+
+    private static let external = try! NSRegularExpression(pattern:#"(?i)@import|url\(\s*['\"]?(?![#\s'\"])"#)
+    private static func unsafeStyle(_ value:String) -> Bool {
+        external.firstMatch(in:value,range:NSRange(location:0,length:(value as NSString).length)) != nil
+    }
+
+    init(data: Data) throws {
+        let document = try Self.xml(Self.presentationData(data))
+        self.document = document
+        let nodes = try document.nodes(forXPath:"//*[local-name()='animate' or local-name()='animateTransform' or local-name()='animateMotion']")
+        var paths = [String:String]()
+        for case let path as XMLElement in try document.nodes(forXPath:"//*[local-name()='path' and @id and @d]") {
+            if let id = path.attribute(forName:"id")?.stringValue, let d = path.attribute(forName:"d")?.stringValue {
+                paths["#" + id] = d
+            }
+        }
+        animations = nodes.compactMap { element in
+            guard let animation = element as? XMLElement, let target = animation.parent as? XMLElement else { return nil }
+            let result = Animation(animation,target:target,paths:paths)
+            animation.detach()
+            return result
+        }
+    }
+
+    func data(at time:Double) -> Data? {
+        guard !animations.isEmpty, let root = document.rootElement() else { return nil }
+        var running = false
+        for animation in animations { if animation.apply(time) { running = true } }
+        completed = !running
+        return Data(root.xmlString(options:.nodeCompactEmptyElement).utf8)
+    }
+    func frame(at time:Double) -> NSImage? {
+        guard !completed, let bytes = data(at:time) else { return nil }
+        return NSImage(data:bytes)
+    }
+
+    private struct Animation {
+        let target: XMLElement
+        let attribute: String
+        let original: String?
+        let transform: String?
+        let frames: [String]
+        let keyTimes: [Double]
+        let duration, delay, count: Double
+        let discrete, freeze: Bool
+
+        private static func seconds(_ raw:String?) -> Double? {
+            guard let s = raw?.trimmingCharacters(in:.whitespacesAndNewlines) else { return nil }
+            if s.hasSuffix("ms") { return Double(s.dropLast(2)).map { $0/1000 } }
+            if s.hasSuffix("min") { return Double(s.dropLast(3)).map { $0*60 } }
+            return Double(s.hasSuffix("s") ? String(s.dropLast()) : s)
+        }
+        private static let safeAttributes: Set<String> = [
+            "x","y","dx","dy","cx","cy","r","rx","ry","x1","y1","x2","y2","width","height",
+            "stroke-dashoffset","stroke-dasharray","stroke-width","opacity","stroke-opacity","fill-opacity",
+            "fill","stroke","stop-color","offset","d","points","visibility","transform"
+        ]
+        init?(_ node:XMLElement,target:XMLElement,paths:[String:String]) {
+            func value(_ key:String) -> String? { node.attribute(forName:key)?.stringValue }
+            let tag = node.localName
+            let name = tag == "animate" ? value("attributeName") : "transform"
+            guard let name, Self.safeAttributes.contains(name), let dur = Self.seconds(value("dur")), dur.isFinite, dur > 0 else { return nil }
+            self.target = target
+            attribute = name
+            let initial = target.attribute(forName:name)?.stringValue
+            original = initial
+            duration = dur
+            delay = Self.seconds(value("begin")?.components(separatedBy:";").first) ?? 0
+            count = value("repeatCount") == "indefinite" ? .infinity : (Double(value("repeatCount") ?? "") ?? 1)
+            discrete = value("calcMode") == "discrete"
+            freeze = value("fill") == "freeze"
+            var values = value("values")?.split(separator:";").map { $0.trimmingCharacters(in:.whitespacesAndNewlines) } ?? []
+            var timing:[Double]?
+            if tag == "animateMotion" {
+                transform = "translate"
+                let mpath = node.children?.first(where:{ $0.localName == "mpath" }) as? XMLElement
+                let reference = mpath?.attributes?.first(where:{ $0.localName == "href" })?.stringValue
+                if let path = value("path") ?? reference.flatMap({ paths[$0] }) {
+                    let motion = Self.motionPath(path)
+                    values = motion.frames
+                    timing = motion.times
+                }
+            } else if tag == "animateTransform" {
+                guard let type = value("type"), ["rotate","translate","scale","skewX","skewY"].contains(type) else { return nil }
+                transform = type
+            } else { transform = nil }
+            if values.isEmpty, let to = value("to") { values = [value("from") ?? initial ?? "0",to] }
+            guard values.count > 1, values.allSatisfy({ !NativeMediaSVG.unsafeStyle($0) }) else { return nil }
+            frames = values
+            let times = value("keyTimes")?.split(separator:";").compactMap { Double($0.trimmingCharacters(in:.whitespacesAndNewlines)) } ?? []
+            if let timing { keyTimes = timing }
+            else if times.count == values.count, times.first == 0, times.last == 1, times == times.sorted() { keyTimes = times }
+            else { keyTimes = values.indices.map { Double($0)/Double(values.count-1) } }
+        }
+
+        func apply(_ time:Double) -> Bool {
+            let cycle = (time-delay)/duration
+            let running = cycle < count
+            let value:String?
+            if cycle < 0 || (!running && !freeze) { value = original }
+            else {
+                let t = running ? cycle.truncatingRemainder(dividingBy:1) : 1
+                let i = min(frames.count-2,max(0,keyTimes.lastIndex(where:{$0 <= t}) ?? 0))
+                let fraction = (t-keyTimes[i])/max(0.000001,keyTimes[i+1]-keyTimes[i])
+                let intermediate = t >= 1 ? frames.last! : (discrete ? frames[i] : Self.interpolate(frames[i],frames[i+1],fraction))
+                if let transform {
+                    let base = original.map { $0 + " " } ?? ""
+                    value = base + transform + "(" + intermediate + ")"
+                } else { value = intermediate }
+            }
+            if let value {
+                if let attr = target.attribute(forName:attribute) { attr.stringValue = value }
+                else { target.addAttribute(XMLNode.attribute(withName:attribute,stringValue:value) as! XMLNode) }
+            } else { target.removeAttribute(forName:attribute) }
+            return running
+        }
+
+        private static let number = try! NSRegularExpression(pattern:#"[-+]?(?:\d*\.\d+|\d+\.?\d*)(?:[Ee][-+]?\d+)?"#)
+        private static func interpolate(_ lhs:String,_ rhs:String,_ t:Double) -> String {
+            if lhs.hasPrefix("#"), rhs.hasPrefix("#"), lhs.count == 7, rhs.count == 7,
+               let a = Int(lhs.dropFirst(),radix:16), let b = Int(rhs.dropFirst(),radix:16) {
+                return "#" + [16,8,0].map { shift in
+                    String(format:"%02x",Int((Double((a >> shift) & 255)*(1-t)+Double((b >> shift) & 255)*t).rounded()))
+                }.joined()
+            }
+            func positions(_ s:String) -> [NSRange] {
+                number.matches(in:s,range:NSRange(location:0,length:(s as NSString).length)).map(\.range)
+            }
+            let a = positions(lhs), b = positions(rhs)
+            guard a.count == b.count, !a.isEmpty else { return lhs }
+            let result = NSMutableString(string:lhs)
+            for i in a.indices.reversed() {
+                guard let x = Double((lhs as NSString).substring(with:a[i])), let y = Double((rhs as NSString).substring(with:b[i])) else { return lhs }
+                result.replaceCharacters(in:a[i],with:String(x+(y-x)*t))
+            }
+            return result as String
+        }
+
+        // Sample quadratic/cubic paths once. Time the segments by distance
+        // so a moving marker travels at a stable speed around each bend.
+        private static func motionPath(_ path:String) -> (frames:[String],times:[Double]) {
+            let scanner = Scanner(string:path.replacingOccurrences(of:",",with:" "))
+            let commands = CharacterSet(charactersIn:"mMlLhHvVqQcCzZ")
+            var frames:[String] = [], distances:[Double] = []
+            var command = "M", previous = CGPoint.zero, first = CGPoint.zero
+            func append(_ point:CGPoint) {
+                if !frames.isEmpty && previous == point { return }
+                let distance = frames.isEmpty ? 0 : hypot(point.x-previous.x,point.y-previous.y)
+                distances.append((distances.last ?? 0)+distance)
+                frames.append("\(point.x) \(point.y)")
+                previous = point
+            }
+            while !scanner.isAtEnd {
+                if let next = scanner.scanCharacters(from:commands) { command = next }
+                let relative = command == command.lowercased()
+                let start = previous
+                func number(_ origin:CGFloat) -> CGFloat? {
+                    guard let n = scanner.scanDouble(), n.isFinite, abs(n)<1e9 else { return nil }
+                    return relative ? origin+n : n
+                }
+                func point() -> CGPoint? {
+                    guard let x = number(start.x), let y = number(start.y) else { return nil }
+                    return CGPoint(x:x,y:y)
+                }
+                switch command.uppercased() {
+                case "V":
+                    guard let y = number(start.y) else { return ([],[]) }
+                    append(CGPoint(x:start.x,y:y))
+                case "H":
+                    guard let x = number(start.x) else { return ([],[]) }
+                    append(CGPoint(x:x,y:start.y))
+                case "C","Q":
+                    let cubic = command.uppercased() == "C"
+                    guard let a = point(), let b = point(), let c = cubic ? point() : b else { return ([],[]) }
+                    for index in 1...24 {
+                        let t = CGFloat(index)/24, u = 1-t
+                        func sample(_ start:CGFloat,_ a:CGFloat,_ b:CGFloat,_ c:CGFloat) -> CGFloat {
+                            if !cubic { return u*u*start + 2*t*u*a + t*t*b }
+                            return u*u*u*start + 3*t*u*u*a + 3*t*t*u*b + t*t*t*c
+                        }
+                        append(CGPoint(x:sample(start.x,a.x,b.x,c.x),y:sample(start.y,a.y,b.y,c.y)))
+                    }
+                case "Z":
+                    append(first)
+                    command = "M"
+                case "M","L":
+                    guard let next = point() else { return ([],[]) }
+                    if command.uppercased() == "M" { first = next; command = relative ? "l" : "L" }
+                    append(next)
+                default: return ([],[])
+                }
+            }
+            guard let length = distances.last, length > 0 else { return ([],[]) }
+            return (frames,distances.map { $0/length })
+        }
+    }
+}

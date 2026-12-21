@@ -1,5 +1,5 @@
 import SwiftUI
-import WebKit
+import AppKit
 
 struct OverviewShortcut {
     let key: KeyEquivalent
@@ -123,27 +123,16 @@ extension Workspace {
     }
 
     func editHistory(redo: Bool) {
-        let nativeAction = Selector(redo ? "redo:" : "undo:")
-        guard let mode = inlineNote?.mode, dialog == nil, let web = readerWeb,
-              let responder = NSApp.keyWindow?.firstResponder as? NSView,
-              responder === web || responder.isDescendant(of: web) else {
-            NSApp.sendAction(nativeAction, to: nil, from: nil)
-            return
-        }
-        if mode == .rich {
-            editorCommand(redo ? "edit.redo" : "edit.undo")
-        } else if mode == .paragraph {
-            web.callAsyncJavaScript("return replayManualHighlight(redo)", arguments: ["redo": redo], in: nil, in: .page) { result in
-                if case .success(let handled) = result, handled as? Bool == true { return }
-                if NSApp.keyWindow?.firstResponder === responder { NSApp.sendAction(nativeAction, to: nil, from: nil) }
-            }
+        if dialog == nil, let reader = noteReader, reader.path == currentNotePath,
+           let view = NSApp.keyWindow?.firstResponder as? NSView, view.isDescendant(of: reader) {
+            reader.undoEdit(redo: redo)
         } else {
-            NSApp.sendAction(nativeAction, to: nil, from: nil)
+            NSApp.sendAction(Selector(redo ? "redo:" : "undo:"), to: nil, from: nil)
         }
     }
 
     func editorCommand(_ command: String) {
-        guard let web = readerWeb, dialog == nil else { return }
-        web.callAsyncJavaScript("return performEditorCommand(command)", arguments: ["command": command], in: nil, in: .page, completionHandler: nil)
+        guard let reader = noteReader, reader.path == currentNotePath, dialog == nil else { return }
+        reader.perform(command)
     }
 }

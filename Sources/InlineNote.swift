@@ -8,7 +8,7 @@ import AppKit
     let project: ProjectAt
     var entry: Entry?
     var original: String?
-    // WebKit offsets are UTF-16. Keep edits in that representation and only
+    // TextKit offsets are UTF-16. Keep edits in that representation and only
     // materialize a Swift value when a reader, clipboard action or save needs it.
     private let buffer: NSMutableString
     private var snapshot: String?
@@ -101,6 +101,10 @@ extension Workspace {
     }
 
     private func saveInlineNote(_ note: InlineNoteDraft, reviewed: Bool = false, autosaving: Bool = false) -> Bool {
+        if let reader = noteReader, reader.editID == note.id, reader.composing {
+            if !autosaving { note.status = "请先完成输入法选字，再保存或切换页面。" }
+            return false
+        }
         do {
             guard canEditNote(note.path) else { throw Failure("引用资料为只读。") }
             if note.needsReview && !reviewed { return false }
@@ -159,14 +163,10 @@ struct NoteBody: View {
         VStack(spacing: 0) {
             Reader(model: m, path: path, bodyText: note?.text ?? text, extract: extract, questionHistory: history)
                 .dropDestination(for: PageLink.self) { links, point in
-                    guard links.count == 1, let link = links.first, m.canEditNote(path),
-                          m.currentNotePath == path, let web = m.readerWeb else { return false }
-                    web.callAsyncJavaScript("return dropPageLink(file, link, x, y)",
-                        arguments: ["file": path, "link": link.fields, "x": point.x, "y": point.y],
-                        in: nil, in: .page) { result in
-                            if case .failure(let error) = result { m.error = error.localizedDescription }
-                        }
-                    return true
+                    guard links.count == 1, m.canEditNote(path),
+                          m.currentNotePath == path, let reader = m.noteReader,
+                          reader.path == path else { return false }
+                    return reader.drop(links[0], at: point)
                 }
             if let note { NoteEditingControls(m: m, draft: note) }
         }

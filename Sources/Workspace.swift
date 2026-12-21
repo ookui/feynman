@@ -1,5 +1,4 @@
 import SwiftUI
-import WebKit
 import UniformTypeIdentifiers
 
 enum Place: Hashable {
@@ -95,8 +94,6 @@ enum Dialog: Identifiable {
     @Published var inspect = false {
         didSet { if !inspect && !passage.isEmpty { passage = [] } }
     }
-    @Published var consoles: [ResearchSession] = []
-    @Published var selectedConsole: UUID?
     @Published private(set) var hiddenGraphFilters = PageCategory.defaultHiddenGraphFilters
 
     func toggleGraphFilter(_ category: PageCategory) {
@@ -107,7 +104,6 @@ enum Dialog: Identifiable {
     }
 
     @Published var showEntryRelations = true
-    var activeConsole: ResearchSession? { consoles.first { $0.id == selectedConsole && $0.project.id == project?.id } }
     @Published var revision = 0
     @Published var expanded: Set<String> = [] {
         didSet {
@@ -118,7 +114,7 @@ enum Dialog: Identifiable {
     @Published var searchDocument: String? { didSet { updateSearch() } }
     @Published var searchLanding: SearchOccurrence?
     @Published var searchNavigation: UUID?
-    weak var readerWeb: WKWebView?
+    weak var noteReader: NativeReaderView?
     private var searchOrigin: Visit?
     @Published var search = "" {
         didSet {
@@ -180,7 +176,14 @@ enum Dialog: Identifiable {
         switch item.target {
         case .entry(let id): if let entry = snapshot.resolve(id) { go(.entry(entry.id)) }
         case .document(let path): go(.doc(path))
-        case .material(let source): attempt { go(.entry(try registerMaterial(source).id)) }
+        case .material(let source):
+            attempt {
+                if let file = try? assetURL(source), Self.isWebDocument(file) {
+                    try openAsset(file)
+                } else {
+                    go(.entry(try registerMaterial(source).id))
+                }
+            }
         }
     }
 
@@ -317,7 +320,12 @@ enum Dialog: Identifiable {
         case .doc(let path):
             guard !snapshot.deletedPaths.contains(path), allowsDocument(path) else { return false }
             if snapshot.indexedDocuments.contains(path) { return true }
-            guard let url = try? documentURL(path), Self.isMarkdown(url) || referenceDocument(path) != nil else { return false }
+            guard let url = try? documentURL(path) else { return false }
+            if Self.isWebDocument(url) {
+                // A library alias or a symlink may resolve into a restricted project directory.
+                guard let key = try? documentKey(for: url), allowsDocument(key),
+                      !snapshot.deletedPaths.contains(key) else { return false }
+            } else if !Self.isMarkdown(url) && referenceDocument(path) == nil { return false }
             return (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
         default: return true
         }
@@ -499,6 +507,9 @@ enum Dialog: Identifiable {
     }
     nonisolated static let companyFiles: Set<String> = ["project.json", "research.json", "snapshot.json", "checklist.json", "scenarios.json", "lakehouse.json", "checklist-review.json", "log.md", "preflight.done"]
     static func isMarkdown(_ url: URL) -> Bool { ["md", "markdown", "mdown"].contains(url.pathExtension.lowercased()) }
+    static func isWebDocument(_ url: URL) -> Bool {
+        url.isFileURL && (HTMLAttachmentView.supports(url) || MHTMLPreview.supports(url))
+    }
 
     func documentURL(_ path: String) throws -> URL {
         if path.hasPrefix("library:") || path.hasPrefix("lakehouse:") || path.hasPrefix("project:") {
@@ -622,15 +633,6 @@ enum Dialog: Identifiable {
         guard let project, project.info.stock == nil else { return }
         if hasPreflight { dialog = .continueProject } else { launch(.preflight) }
     }
-    func escapeConsole(_ session: ResearchSession) {
-        if session.exited { selectedConsole = nil }
-        else { session.endConversation() }
-    }
-    func closeConsole(_ session: ResearchSession) {
-        session.closeSession()
-        consoles.removeAll { $0.id == session.id }
-        selectedConsole = consoles.last { $0.project.id == project?.id }?.id
-    }
     func attach(library: Bool, to entry: Entry? = nil) {
         guard let project, let root else { error = "请先打开项目。"; return }
         let directory = (library ? try? lakehouseRoot() : nil) ?? root
@@ -714,20 +716,25 @@ enum Dialog: Identifiable {
     func openAsset(_ url: URL, fragment: String? = nil) throws {
         guard fm.fileExists(atPath: url.path) else { throw Failure("文件尚未在本机同步，或路径已变更。") }
         let ext = url.pathExtension.lowercased()
+        if Self.isWebDocument(url) {
+            // Registered files use their existing reference page. Opening a loose
+            // document must not create a Markdown reference or change the file.
+            let path = try documentKey(for: url)
+            guard valid(.doc(path)), Self.isWebDocument(try documentURL(path)) else {
+                throw Failure("无法预览此网页文件。")
+            }
+            go(.doc(path), fragment: fragment)
+            return
+        }
         if let path = try? documentKey(for: url) {
             guard !snapshot.deletedPaths.contains(path) else { throw Failure("条目已删除。") }
             if Self.isMarkdown(url) || referenceDocument(path) != nil {
                 go(.doc(path), fragment: fragment)
                 return
             }
-            let source = path.hasPrefix("library:") || path.hasPrefix("lakehouse:") ? path : "project:" + path
-            if (MHTMLPreview.supports(url) || HTMLAttachmentView.supports(url)), snapshot.unlistedMaterials.contains(source) {
-                go(.entry(try registerMaterial(source).id), fragment: fragment)
-                return
-            }
         }
         guard !Self.isMarkdown(url) else { throw Failure("链接超出当前工作目录。") }
-        if ["pdf","html","htm","txt","json","svg","png","jpg","jpeg","xlsx","csv","doc","docx","ppt","pptx","webp","gif","tiff","heic","rtf","xls"].contains(ext) {
+        if ["pdf","txt","json","svg","png","jpg","jpeg","xlsx","csv","doc","docx","ppt","pptx","webp","gif","tiff","heic","rtf","xls"].contains(ext) {
             guard NSWorkspace.shared.open(url) else { throw Failure("没有可打开此文件的应用。") }
         } else { NSWorkspace.shared.activateFileViewerSelecting([url]) }
     }

@@ -265,6 +265,7 @@ import WebKit
           })()
         """#)
         guard quoteSelection as? Bool == true else { throw Failure(String(describing:quoteSelection)) }
+        try await checkTableLayout(web)
         web.loadFileURL(resources.appendingPathComponent("markdown.html"), allowingReadAccessTo:resources)
         for _ in 0..<100 {
             if (try? await web.evaluateJavaScript("typeof SimaEditor === 'object' && typeof performEditorCommand === 'function'") as? Bool) == true { break }
@@ -335,6 +336,8 @@ import WebKit
         """#)
         guard richSearch as? Bool == true else { throw Failure(String(describing:richSearch)) }
         print("表格搜索通过：项目搜索跳转、阅读与编辑模式的文档内查找")
+        try await checkTableLayout(web)
+        print("表格布局通过：阅读、原位编辑、全文编辑、窄栏滚动、宽栏换行和手动调宽")
         try await checkGraphRedraw(web, resources: resources)
         if CommandLine.arguments.contains("--terminal") {
             let root=fm.temporaryDirectory.appendingPathComponent("Feynman-Smoke-" + UUID().uuidString)
@@ -517,6 +520,72 @@ import WebKit
             print("内嵌终端通过：可编辑草稿、手动发送、首答回填、追问整合、运行中退出、二次 Esc 收起、出处保留、冲突保护")
         }
     }
+    @MainActor private static func checkTableLayout(_ web: WKWebView) async throws {
+        let size = web.frame.size
+        defer { web.setFrameSize(size) }
+        let setup = try await web.evaluateJavaScript(#"""
+          (() => {
+            const rich = typeof SimaEditor !== 'undefined';
+            const note = '这段说明包含多个地区的市场规模和未来几年的增长预期。'.repeat(4);
+            const body = [
+              '| 分部 | 2025 收入（亿元） | 占比 | 增速 | 毛利率 | 本期收入 | 本期增速 | 本期毛利率 | 市场空间 |',
+              '|---|---|---|---|---|---|---|---|---|',
+              '| 甲 | 1.23 | 5% | +4.5% | 45% | 3.45 | −4.2% | 44% | '+note+' |',
+              '| 乙 | 4.56 | 8% | +3.4% | 37% | 6.78 | +5.6% | 33% | 同上 |',
+              '', '| 名称 | 说明 | 数量 |', '|---|---|---|',
+              '| [来源](https://example.org/'+'long'.repeat(90)+') | '+note+' | 2 |',
+              '', '| 年份 | 数量 |', '|---|---|', '| 2025 | 1 |'
+            ].join('\n');
+            const view = {file:'layout.md',body,editable:true,marks:[],scroll:0};
+            const edit = {...view,editID:'layout',editOffset:body.indexOf('甲')};
+            render(rich ? edit : view);
+            const tables = () => [...document.querySelectorAll('.note-table-scroll>table,.sima-table')];
+            const width = (t,c) => t.rows[0].cells[c].getBoundingClientRect().width;
+            const [wide,middle,small] = tables();
+            if (width(wide,8)<200 || width(wide,8)<3*width(wide,2)) return '说明列太窄';
+            if (width(middle,1)<2*width(middle,0)) return '链接地址挤占中间说明列';
+            if (small.parentElement.scrollWidth>small.parentElement.clientWidth+1) return '短表多出滚动条';
+            const before = width(wide,8);
+            if (!rich) render(edit);
+            const grid = tables()[0];
+            if (!document.activeElement.matches('.sima-table-cell-input') ||
+                Math.abs(width(grid,8)-before)>1) return '点击编辑后列宽改变';
+            return true;
+          })()
+        """#)
+        guard setup as? Bool == true else { throw Failure(String(describing:setup)) }
+        for width in [450,1100,450] {
+            web.setFrameSize(.init(width: width, height: 600))
+            let result = try await web.evaluateJavaScript(#"""
+              (() => {
+                const table = document.querySelector('.sima-table'), box = table.parentElement;
+                const pane = document.querySelector('.sima-editor') || document.documentElement;
+                const last = table.rows[0].cells[8];
+                const grip=last.querySelector('.sima-table-resize'), before=last.offsetWidth;
+                if (pane.scrollWidth>pane.clientWidth+1) return '表格撑宽正文';
+                if (innerWidth<500) {
+                  if (box.scrollWidth<=box.clientWidth || last.offsetWidth<200) return '窄栏没有保留说明列宽';
+                  if (table.dataset.manualWidth) {
+                    if (Math.abs(before-Number(table.dataset.manualWidth))>1) return '缩窄窗口后丢失手动列宽';
+                    grip.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+                    return Math.abs(last.offsetWidth-before-16)<=1 ? true : '窄栏无法手动加宽';
+                  }
+                  table.dataset.narrowHeight=table.offsetHeight;
+                  return true;
+                }
+                if (table.offsetWidth<850 || table.offsetHeight>=Number(table.dataset.narrowHeight) ||
+                    box.scrollWidth>box.clientWidth+1) return '宽栏未利用两侧空间或行高未收缩';
+                grip.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));
+                table.dataset.manualWidth=last.offsetWidth;
+                const widths = typeof editor==='undefined' ? activeBlock.grid.getWidths() : editor.getState().tableWidths[0];
+                return Math.abs(last.offsetWidth-before+16)<=1 && widths[8] && !widths.slice(0,8).some(Boolean)
+                  ? true : '手动列宽被覆盖或自动列宽混入记录';
+              })()
+            """#)
+            guard result as? Bool == true else { throw Failure("\(width) \(String(describing:result))") }
+        }
+    }
+
     @MainActor private static func checkGraphRedraw(_ web: WKWebView, resources: URL) async throws {
         web.loadFileURL(resources.appendingPathComponent("graph.html"), allowingReadAccessTo: resources)
         for _ in 0..<80 {

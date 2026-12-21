@@ -244,12 +244,12 @@ struct ReferenceFilePage: View {
                         Reader(model: m, path: path, bodyText: Document(raw).body, allowsEditing: false)
                     } else { Text("无法读取这份 Markdown 文件。").padding() }
                 } else if HTMLAttachmentView.supports(file) {
-                    HTMLAttachmentPage(url: file, hit: landing).id(m.searchNavigation?.uuidString.appending(file.path) ?? file.path)
+                    HTMLAttachmentPage(url: file, hit: landing, fragment: m.headingFragment).id(m.searchNavigation?.uuidString.appending(file.path) ?? file.path)
                 } else if MHTMLPreview.supports(file) {
                     MHTMLPreview(url: file).id(file)
                 } else if file.pathExtension.lowercased() == "pdf" {
                     SearchPDFPreview(url:file, occurrence:landing, navigation:m.searchNavigation)
-                } else if ["svg","json","txt","csv"].contains(file.pathExtension.lowercased()), let landing,
+                } else if ["json","txt","csv"].contains(file.pathExtension.lowercased()), let landing,
                           let raw = try? String(contentsOf: file, encoding: .utf8) {
                     SearchTextPreview(text: raw, hit:landing).id(m.searchNavigation)
                 } else if ["json", "txt", "csv"].contains(file.pathExtension.lowercased()),
@@ -266,23 +266,28 @@ struct ReferenceFilePage: View {
     }
 }
 
-private struct HTMLAttachmentPage: View {
+struct HTMLAttachmentPage: View {
     let url: URL
     let hit: SearchOccurrence?
-    @State private var showPage = false
+    let fragment: String?
+    @State private var reading = false
 
     var body: some View {
         VStack(spacing: 0) {
-            if let hit, !showPage, let raw = try? String(contentsOf: url, encoding: .utf8) {
+            if reading {
                 HStack {
+                    Button("返回交互页面") { reading = false }
                     Spacer()
-                    Button("查看交互网页") { showPage = true }
                 }.padding(6)
-                SearchTextPreview(text: ProjectSearchIndex.htmlText(raw), hit: hit)
+                if let hit, let raw = try? String(contentsOf: url, encoding: .utf8) {
+                    SearchTextPreview(text: ProjectSearchIndex.htmlText(raw), hit: hit)
+                } else {
+                    HTMLAttachmentView(url: url)
+                }
             } else {
-                HTMLAttachmentView(url: url)
+                HTMLReportHost(file: url, fragment: fragment, match: hit?.match ?? "", reading: $reading)
             }
-        }
+        }.frame(maxWidth:.infinity, maxHeight:.infinity)
     }
 }
 

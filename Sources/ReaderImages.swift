@@ -1,5 +1,4 @@
 import AppKit
-import WebKit
 import UniformTypeIdentifiers
 import ImageIO
 
@@ -19,7 +18,7 @@ import ImageIO
         owner?.makeKey()
     }
 
-    init(url: URL, title: String, scale: CGFloat?, owner: NSWindow) {
+    init(image: NSImage, title: String, scale: CGFloat?, owner: NSWindow) {
         let screen = owner.screen?.visibleFrame ?? owner.frame
         let size = NSSize(width: min(1100, screen.width * 0.9), height: min(820, screen.height * 0.87))
         super.init(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled,.closable,.resizable,.utilityWindow],
@@ -30,7 +29,7 @@ import ImageIO
         let preview = ReaderImagePreview()
         preview.view.frame = NSRect(origin:.zero,size:size)
         contentViewController = preview
-        preview.loadImage(url, scale:scale)
+        preview.loadImage(image, scale:scale)
         setFrameOrigin(NSPoint(x: max(screen.minX,min(owner.frame.midX-frame.width/2,screen.maxX-frame.width)),
                                y: max(screen.minY,min(owner.frame.midY-frame.height/2,screen.maxY-frame.height))))
         owner.addChildWindow(self, ordered: .above)
@@ -42,7 +41,6 @@ import ImageIO
     private let viewport = PreviewImageScroll()
     private let percentage = NSTextField(labelWithString:"")
     private let zoomButton = NSButton()
-    private var loading: Task<Void,Never>?
 
     override func loadView() {
         view = NSView()
@@ -78,24 +76,11 @@ import ImageIO
         }
     }
 
-    func loadImage(_ url: URL, scale: CGFloat?) {
-        let status = NSTextField(labelWithString:"正在载入图片…")
-        status.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(status)
-        NSLayoutConstraint.activate([status.centerXAnchor.constraint(equalTo:view.centerXAnchor),status.centerYAnchor.constraint(equalTo:view.centerYAnchor)])
-        loading = Task { [weak self] in
-            do {
-                let bytes = try await ReaderImageAsset.bytes(url)
-                guard !Task.isCancelled, let self else { return }
-                guard let image = NSImage(data:bytes), image.size.width > 0, image.size.height > 0 else { throw Failure("无法读取图片。") }
-                status.removeFromSuperview()
-                view.layoutSubtreeIfNeeded()
-                viewport.show(image,scale:scale)
-                view.window?.makeFirstResponder(viewport)
-            } catch { status.stringValue = error.localizedDescription }
-        }
+    func loadImage(_ image: NSImage, scale: CGFloat?) {
+        view.layoutSubtreeIfNeeded()
+        viewport.show(image,scale:scale)
+        view.window?.makeFirstResponder(viewport)
     }
-    deinit { loading?.cancel() }
     @objc private func fitImage() { viewport.zoom(to:nil) }
     @objc private func originalSize() { viewport.zoom(to:1) }
     @objc private func toggleZoom() { viewport.toggleZoom() }
@@ -240,16 +225,6 @@ private final class PreviewImageCanvas: NSView {
     }
 }
 
-private enum ReaderImageAsset {
-    static func bytes(_ url: URL) async throws -> Data {
-        if url.isFileURL { return try Data(contentsOf:url,options:.mappedIfSafe) }
-        let (bytes,response) = try await URLSession.shared.data(from:url)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              CGImageSourceCreateWithData(bytes as CFData,nil) != nil else { throw Failure("无法读取网络图片。") }
-        return bytes
-    }
-}
-
 private final class ImageMenuItem: NSMenuItem {
     let perform: () -> Void
     init(_ title: String, action: @escaping () -> Void) {
@@ -261,26 +236,14 @@ private final class ImageMenuItem: NSMenuItem {
     @objc private func run() { perform() }
 }
 
-extension Reader.Bridge {
-    func handleImageMessage(_ message: [String:Any], in web: WKWebView) {
-        guard let path = data?.file, let string = message["src"] as? String, let owner = web.window else { return }
-        let request = URL(string:string)
-        let asset: URL?
-        if let request, request.scheme == "feynman-image" { asset = try? localMedia(request).0 }
-        else if let request, ["http","https"].contains(request.scheme?.lowercased() ?? ""), request.host != nil { asset = request }
-        else { asset = nil }
-        let title = message["title"] as? String ?? ""
-        func preview(_ scale: CGFloat? = nil) {
-            guard let asset else { model.error = "无法读取图片。"; return }
-            imagePreview?.close()
-            imagePreview = ReaderImagePanel(url:asset,title:title,scale:scale,owner:owner)
-        }
-        if message["action"] as? String == "previewImage" { preview(1); return }
-        guard let raw = message["raw"] as? String, let body = message["body"] as? String else { return }
-        let start = message["start"] as? Int
-        let editable = start != nil && data?.editable == true && model.canEditNote(path)
+extension NativeMediaView {
+    func imageMenu() -> NSMenu {
+        let asset = sourceURL
+        let title = source.title
         let local = asset?.isFileURL == true
-        let managed = local && asset.flatMap { try? model.documentKey(for:$0) }.map {
+        let editable = isEditable && model.canEditNote(path)
+        let pasteboard = NSPasteboard.general
+        let managed = local && loaded != nil && sourceRange.location != NSNotFound && asset.flatMap { try? model.documentKey(for:$0) }.map {
             !$0.hasPrefix("library:") && !$0.hasPrefix("lakehouse:")
         } == true
         let menu = NSMenu()
@@ -301,99 +264,91 @@ extension Reader.Bridge {
             pasteboard.setString(value,forType:.string)
         }
         func splice(_ value: String) {
-            guard editable, let start else { return }
-            web.callAsyncJavaScript("return replaceSelectedImage(fileName,body,start,raw,value)",
-                arguments:["fileName":path,"body":body,"start":start,"raw":raw,"value":value],
-                in:nil,in:.page,completionHandler:nil)
+            guard editable else { return }
+            onChange?(value)
         }
         func saveCopy() {
-            guard let asset else { return }
-            Task { @MainActor in
-                do {
-                    let bytes = try await ReaderImageAsset.bytes(asset)
-                    let panel = NSSavePanel()
-                    if let source = CGImageSourceCreateWithData(bytes as CFData,nil),
-                       let id = CGImageSourceGetType(source) { panel.allowedContentTypes = [UTType(id as String)].compactMap { $0 } }
-                    panel.nameFieldStringValue = asset.lastPathComponent.isEmpty ? "图片" : asset.lastPathComponent
-                    if panel.runModal() == .OK, let url = panel.url { try bytes.write(to:url,options:.atomic) }
-                } catch { self.model.error = error.localizedDescription }
+            guard let loaded else { return }
+            let panel = NSSavePanel()
+            if loaded.svg { panel.allowedContentTypes = [.svg] }
+            else if let source = CGImageSourceCreateWithData(loaded.data as CFData,nil),
+               let id = CGImageSourceGetType(source) { panel.allowedContentTypes = [UTType(id as String)].compactMap { $0 } }
+            panel.nameFieldStringValue = asset.flatMap { $0.lastPathComponent.isEmpty ? nil : $0.lastPathComponent } ?? (loaded.svg ? "图片.svg" : "图片")
+            if panel.runModal() == .OK, let url = panel.url {
+                model.attempt { try loaded.data.write(to:url,options:.atomic) }
             }
+        }
+        func move(_ trash: Bool) {
+            guard let asset else { return }
+            model.attempt {
+                let body: String
+                if let draft = self.model.inlineNote, draft.path == self.path { body = draft.text }
+                else { body = Document(try self.model.text(self.path) ?? "").body }
+                try self.moveOrTrashImage(asset,path:self.path,body:body,start:self.sourceRange.location,raw:self.raw,alt:title,trash:trash)
+            }
+        }
+        add("编辑源码",enabled:editable && onEditSource != nil) {
+            guard self.isEditable, self.model.canEditNote(self.path) else { return }
+            self.onEditSource?()
         }
         add(local ? "在 Finder 中显示" : "打开图片位置",enabled:asset != nil) {
             guard let asset else { return }
             if local { NSWorkspace.shared.activateFileViewerSelecting([asset]) } else { NSWorkspace.shared.open(asset) }
         }
-        add("复制图片文件到…",enabled:asset != nil,saveCopy)
-        add("重命名或移动图片…",enabled:editable && managed) {
-            guard let asset, let start else { return }
-            self.model.attempt { try self.moveOrTrashImage(asset,path:path,body:body,start:start,raw:raw,alt:title,trash:false) }
-        }
-        add("上传图片…",enabled:local) {
+        add("复制图片文件到…",enabled:loaded != nil,saveCopy)
+        add("重命名或移动图片…",enabled:editable && managed) { move(false) }
+        add("上传图片…",enabled:local && loaded != nil) {
             guard let asset else { return }
             self.uploadImage(asset)
         }
-        if rich {
+        if !source.isVideo {
             let alignment = submenu("图片对齐")
-            for (index, label) in ["居左", "居中", "居右"].enumerated() {
+            for (name, label) in [("left","居左"), ("center","居中"), ("right","居右")] {
                 add(label, to: alignment, enabled: editable) {
-                    web.callAsyncJavaScript("if (editor.getText() === body) imageAlignmentActions[index]?.()", arguments: ["body": body, "index": index], in: nil, in: .page, completionHandler: nil)
+                    splice(self.source.withLayout(width:self.source.width,alignment:name))
                 }
+            }
+            add("恢复原始宽度",enabled:editable && source.width != nil) {
+                splice(self.source.withLayout(width:nil,alignment:self.source.alignment))
             }
         }
         let zoom = submenu("缩放预览")
         for (label,scale) in [("适应窗口",nil),("50%",0.5),("100%",1.0),("200%",2.0)] as [(String,CGFloat?)] {
-            add(label,to:zoom,enabled:asset != nil) { preview(scale) }
+            add(label,to:zoom,enabled:loaded != nil) { self.preview(scale) }
         }
-        let src = request.flatMap { url in local || url.scheme == "feynman-image"
-            ? URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{ $0.name=="src" })?.value
-            : asset?.absoluteString }
-        if let src {
+        let src = source.src
+        if let src, !source.isVideo {
             func htmlAttribute(_ text: String) -> String {
                 text.replacingOccurrences(of:"&",with:"&amp;").replacingOccurrences(of:"\"",with:"&quot;").replacingOccurrences(of:"<",with:"&lt;")
             }
             let syntax = submenu("切换图片语法")
-            add("Markdown",to:syntax,enabled:editable) { splice(NotePaste.imageMarkdown(title,src)) }
-            add("HTML",to:syntax,enabled:editable) { splice("<img src=\""+htmlAttribute(src)+"\" alt=\""+htmlAttribute(title)+"\">") }
+            add("Markdown",to:syntax,enabled:editable) { splice(NotePaste.imageMarkdown(title,src) + self.source.suffix) }
+            add("HTML",to:syntax,enabled:editable) { splice("<img src=\""+htmlAttribute(src)+"\" alt=\""+htmlAttribute(title)+"\">" + self.source.suffix) }
         }
-        add("将图片文件移到废纸篓…",enabled:editable && managed) {
-            guard let asset, let start else { return }
-            self.model.attempt { try self.moveOrTrashImage(asset,path:path,body:body,start:start,raw:raw,alt:title,trash:true) }
-        }
+        add("将图片文件移到废纸篓…",enabled:editable && managed) { move(true) }
         menu.addItem(.separator())
-        add("剪切",enabled:editable) { copyText(raw); splice("") }
-        add("复制图片源码") { copyText(raw) }
-        add("复制图片内容",enabled:asset != nil) {
-            guard let asset else { return }
-            Task { @MainActor in
-                do {
-                    let bytes = try await ReaderImageAsset.bytes(asset)
-                    if asset.pathExtension.lowercased() == "svg" {
-                        let item = NSPasteboardItem()
-                        item.setData(bytes, forType: NotePaste.svgType)
-                        if let preview = NSImage(data: bytes)?.tiffRepresentation {
-                            item.setData(preview, forType: .tiff)
-                        }
-                        self.pasteboard.clearContents()
-                        if !self.pasteboard.writeObjects([item]) { throw Failure("无法复制图片。") }
-                        return
-                    }
-                    guard let img = NSImage(data:bytes) else { throw Failure("无法读取图片。") }
-                    self.pasteboard.clearContents()
-                    if !self.pasteboard.writeObjects([img]) { throw Failure("无法复制图片。") }
-                } catch { self.model.error = error.localizedDescription }
-            }
+        add("剪切",enabled:editable) { copyText(self.raw); splice("") }
+        add("复制图片源码") { copyText(self.raw) }
+        add("复制图片内容",enabled:loaded != nil) {
+            guard let loaded = self.loaded else { return }
+            pasteboard.clearContents()
+            if loaded.svg {
+                let item = NSPasteboardItem()
+                item.setData(loaded.data, forType: NotePaste.svgType)
+                if let preview = loaded.image.tiffRepresentation { item.setData(preview, forType: .tiff) }
+                if !pasteboard.writeObjects([item]) { self.model.error = "无法复制图片。" }
+            } else if !pasteboard.writeObjects([loaded.image]) { self.model.error = "无法复制图片。" }
         }
         if let src { add("复制图片地址") { copyText(src) } }
         add("粘贴",enabled:editable) {
             self.model.attempt {
-                if let text = try NotePaste.markdown(from:self.pasteboard,beside:self.model.documentURL(path)), !text.isEmpty { splice(text) }
+                if let text = try NotePaste.markdown(from:pasteboard,beside:self.model.documentURL(self.path)), !text.isEmpty { splice(text) }
             }
         }
         menu.addItem(.separator())
-        add("图片另存为…",enabled:asset != nil,saveCopy)
+        add("图片另存为…",enabled:loaded != nil,saveCopy)
         if let asset { menu.addItem(NSSharingServicePicker(items:[asset]).standardShareMenuItem) }
-        let point = NSPoint(x:message["x"] as? Double ?? 0,y:message["y"] as? Double ?? 0)
-        menu.popUp(positioning:nil,at:NSPoint(x:point.x,y:web.isFlipped ? point.y : web.bounds.height-point.y),in:web)
+        return menu
     }
 
     private func uploadImage(_ source: URL) {
@@ -455,7 +410,7 @@ extension Reader.Bridge {
             guard let encoded = relative.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn:"%?#"))) else {
                 throw Failure("无法生成图片相对路径。")
             }
-            replacement = NotePaste.imageMarkdown(alt,encoded)
+            replacement = NotePaste.imageMarkdown(alt,encoded) + self.source.suffix
             destination = target
         }
         let length = (raw as NSString).length
@@ -463,16 +418,23 @@ extension Reader.Bridge {
             throw Failure("图片位置无效。")
         }
         let range = NSRange(location:start,length:length)
-        guard data?.file == path, model.canEditNote(path),
+        guard self.path == path, isEditable, model.canEditNote(path),
               (body as NSString).substring(with:range) == raw,
               model.inlineNote.map({ $0.path == path && $0.text == body && !$0.needsReview }) ??
                 ((try? model.text(path)).map { Document($0).body == body } ?? false) else { throw Failure("正文已更新，请重新选择图片。") }
-        if let destination { try fm.copyItem(at:source,to:destination) }
+        guard model.noteReader?.composing != true else { throw Failure("请先完成输入法选字。") }
         if model.inlineNote == nil { model.beginInlineNote(path,offset:start,mode:.paragraph) }
-        guard let draft = model.inlineNote, draft.path == path, draft.text == body else { throw Failure("无法更新图片引用。") }
+        guard let draft = model.inlineNote, draft.path == path, draft.text == body,
+              !draft.needsReview, draft.mode != .title else { throw Failure("无法更新图片引用。") }
+        if let destination { try fm.copyItem(at:source,to:destination) }
+        let previousCaret = draft.caret
         draft.text = (body as NSString).replacingCharacters(in:range,with:replacement)
         draft.caret = start
-        guard model.finishInlineNote() else { throw Failure("无法保存图片引用，已保留原文件。") }
+        guard model.finishInlineNote() else {
+            draft.text = body
+            draft.caret = previousCaret
+            throw Failure("无法保存图片引用，已保留原文件。")
+        }
         try fm.trashItem(at:source,resultingItemURL:nil)
     }
 }

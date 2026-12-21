@@ -24,6 +24,14 @@ struct ProjectDetail: View {
             let document: String? = { if case .doc(let path) = m.place { return path }; return nil }()
             if let item, item.kind == .references {
                 ReferenceFilePage(m: m, entry: item, document: document).id(document ?? item.id)
+            } else if let path = document, let file = try? m.documentURL(path), Workspace.isWebDocument(file) {
+                if !m.valid(.doc(path)) {
+                    Text("网页文件已移走或无法访问。").padding()
+                } else if HTMLAttachmentView.supports(file) {
+                    HTMLAttachmentPage(url: file, hit: m.searchLanding, fragment: m.headingFragment).id(file)
+                } else {
+                    MHTMLPreview(url: file).id(file)
+                }
             } else if let path = document ?? item?.path {
                 notePage(path: path, entry: item)
             } else if let note = m.inlineNote { NoteBody(m: m, path: note.path, text: note.text) }
@@ -127,7 +135,7 @@ struct ProjectDetail: View {
     }
 
     // One reader stays mounted when history moves between a report and an entry.
-    // Only its data and heading change, retaining the already-loaded WebKit scripts.
+    // Only its data and heading change, retaining the native text view.
     private func notePage(path: String, entry: Entry?) -> some View {
         let result = Result {
             if let draft = m.inlineNote, draft.path == path { return draft.text }

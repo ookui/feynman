@@ -99,6 +99,7 @@ document.addEventListener('keydown', event => {
 },true);
 
 function applyTableWidths(table,widths) {
+  SimaTables.fitColumns(table,widths);
   let cols = table.querySelector('colgroup');
   if (!widths?.some(Boolean)) { cols?.remove(); return; }
   if (!cols) { cols=document.createElement('colgroup'); table.prepend(cols); }

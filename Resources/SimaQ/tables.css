@@ -1,11 +1,19 @@
-.sima-table-block{position:relative;margin:1.25em 0;max-width:100%;outline:none;color:var(--table-color,var(--text,#292a2d));font-family:var(--table-font,var(--body-font,system-ui));font-size:var(--table-font-size,.9em)}
-.sima-table-scroll{overflow-x:auto;padding:3px 2px 8px}
-.sima-table{border-collapse:collapse;table-layout:auto;width:100%;min-width:240px;background:var(--table-background,transparent);line-height:1.55}
-.sima-table th,.sima-table td{position:relative;vertical-align:top;min-width:64px;border:1px solid var(--table-border,var(--border,#ddd));padding:var(--table-padding,8px 12px);white-space:pre-wrap;overflow-wrap:anywhere;outline:none;cursor:text}
+.sima-table-block{position:relative;margin-block:1.25em;outline:none;color:var(--table-color,var(--text,#292a2d));font-family:var(--table-font,var(--body-font,system-ui));font-size:12px}
+/* Only the table may use the margins around the centered text column. */
+@media screen {
+  .note-table-scroll,.sima-table-block {
+    margin-inline:min(0px,max(calc(50% - 50vw + 24px),calc(50% - var(--table-fit,100%) / 2)));
+  }
+}
+.note-table-scroll,.sima-table-scroll{container-type:inline-size;overflow-x:auto;padding:2px 0 6px}
+.note-table-scroll>table,.sima-table{display:table;border-collapse:collapse;table-layout:auto;width:100%;min-width:240px;background:var(--table-background,transparent);font-size:12px;line-height:1.55}
+.note-table-scroll>table :is(th,td),.sima-table :is(th,td){box-sizing:border-box;vertical-align:top;min-width:48px;padding:5px 6px;overflow-wrap:anywhere}
+.note-table-scroll>table th,.sima-table th:not(.editing) .sima-table-cell-view{text-wrap:balance}
+.sima-table th,.sima-table td{position:relative;border:1px solid var(--table-border,var(--border,#ddd));white-space:pre-wrap;outline:none;cursor:text}
 .sima-table th{font-family:var(--table-header-font,var(--table-font,inherit));font-size:var(--table-header-size,inherit);font-weight:var(--table-header-weight,600);color:var(--table-header-color,inherit);background:var(--table-header-background,var(--surface,#f7f7f8))}
 .sima-table td.selected,.sima-table th.selected{box-shadow:inset 0 0 0 1px var(--focus,#5c8bcb)}
 .sima-table-block:focus-within .sima-table .selected{background:color-mix(in srgb,var(--selection,#d4e3f7) 35%,var(--table-background,transparent))}
-.sima-table-cell-content{display:grid}
+.sima-table .editing .sima-table-cell-content{display:grid}
 .sima-table-cell-content>.sima-table-cell-view,.sima-table-cell-content>.sima-table-cell-input{grid-area:1 / 1}
 .sima-table-cell-view{min-height:1.55em;overflow-wrap:anywhere}
 .sima-table-cell-input{display:none;box-sizing:border-box;width:100%;min-width:0;min-height:1.55em;margin:0;padding:0;border:0;outline:0;background:transparent;color:inherit;font:inherit;line-height:inherit;text-align:inherit;resize:vertical;overflow:hidden;white-space:pre-wrap}
@@ -22,5 +30,6 @@
 .sima-table-menu button[data-action="deleteTable"]{color:#a03329}
 .sima-table-menu button[data-action="rowAbove"]{border-top:1px solid var(--border,#ddd);margin-top:3px}
 .sima-table-resize{position:absolute;z-index:2;top:0;bottom:0;right:-4px;width:8px;cursor:col-resize;touch-action:none}
+.sima-table th:last-child .sima-table-resize{right:0}
 .sima-table-resize:hover,.sima-table-resize:focus{background:var(--focus,#5c8bcb);opacity:.6;outline:none}
 @media print{.sima-table-toolbar,.sima-table-resize{display:none!important}.sima-table-scroll{overflow:visible}.sima-table .selected{box-shadow:none}.sima-table-cell-input{resize:none}.sima-table-block{break-inside:avoid}}

@@ -239,7 +239,7 @@ import AppKit
         m.open(company, at: .overview)
         m.launchCompany(.snapshot)
         guard case .aiRun(let id)? = m.dialog, let run = m.aiRun, run.id == id else { throw Failure("运行前未弹出提示词框") }
-        try check(run.phase == .draft && run.provider == .claude && run.prompt.contains("刷新快照") && m.consoles.isEmpty, "先弹出可编辑的提示词，不打开终端")
+        try check(run.phase == .draft && run.provider == .claude && run.prompt.contains("刷新快照"), "先弹出可编辑的提示词，不打开终端")
         run.prompt += "\n补充：只更新估值。"
         run.start()
         try await wait(run)
@@ -257,7 +257,7 @@ import AppKit
         try m.store(question)
         m.launch(.question, context: question.path)
         guard case .aiRun(let qid)? = m.dialog, let ask = m.aiRun, ask.id == qid else { throw Failure("问题研究未弹出提示词框") }
-        try check(!ask.followUp && ask.prompt.contains("渠道库存是否健康") && ask.scope == .none && m.consoles.isEmpty, "问题研究先编辑提示词")
+        try check(!ask.followUp && ask.prompt.contains("渠道库存是否健康") && ask.scope == .none, "问题研究先编辑提示词")
         ask.start()
         try await wait(ask)
         let answered = m.snapshot.resolve(question.id)

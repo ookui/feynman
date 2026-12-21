@@ -138,8 +138,72 @@
   }
   const actions=[['selectTable','选中整表'],['copyTable','复制整表'],['cutTable','剪切整表'],['deleteTable','删除整表'],['rowAbove','上方插入行'],['rowBelow','下方插入行'],['columnLeft','左侧插入列'],['columnRight','右侧插入列'],['deleteRow','删除行'],['deleteColumn','删除列'],['moveRowUp','上移行'],['moveRowDown','下移行'],['moveColumnLeft','左移列'],['moveColumnRight','右移列'],['alignLeft','左对齐'],['alignCenter','居中'],['alignRight','右对齐']];
   function create(rows=3,columns=3){rows=clamp(Number(rows)||3,1,1000);columns=clamp(Number(columns)||3,1,100);return serialize({rows:Array.from({length:rows},(_,r)=>Array.from({length:columns},(_,c)=>({text:r===0?'列 '+(c+1):''}))),align:Array(columns).fill(null),indent:'',newline:'\n',trailing:false});}
-  function normalizeWidths(values){return Array.isArray(values)?values.map(v=>Number.isFinite(Number(v))&&Number(v)>=64?Number(v):null):[];}
+  const minColumnWidth = 48;
+  function normalizeWidths(values){return Array.isArray(values)?values.map(v=>Number.isFinite(Number(v))&&Number(v)>=minColumnWidth?Number(v):null):[];}
   function changeWidths(values,id,column,count=1){const widths=normalizeWidths(values);id=id.replace(/^table\./,'');if(id==='columnLeft'||id==='columnRight')widths.splice(column+(id==='columnRight'?1:0),0,null);else if(id==='deleteColumn')widths.splice(column,count);else if(id==='moveColumnLeft'||id==='moveColumnRight'){const to=column+(id==='moveColumnLeft'?-1:1);while(widths.length<=Math.max(column,to))widths.push(null);if(to>=0)[widths[column],widths[to]]=[widths[to],widths[column]];}return widths;}
+  // Both renderers build tables offscreen. Measure the visible labels (not
+  // Markdown link destinations) without forcing a layout of the document.
+  const em = 12, cellInset = 14; // Shared font, padding and borders in tables.css
+  let measure;
+  function textWidth(cell) {
+    if (!cell) return 0;
+    const view = cell.querySelector('.sima-table-cell-view') || cell;
+    let text = view.textContent;
+    if (view.querySelector('br')) {
+      const copy = view.cloneNode(true);
+      for (const br of copy.querySelectorAll('br')) br.replaceWith('\n');
+      text = copy.textContent;
+    }
+    let width = 0;
+    for (const line of text.split('\n')) width = Math.max(width, measure.measureText(line.trim().slice(0,120)).width);
+    return width;
+  }
+  function fitColumns(table, widths=[]) {
+    if (!measure) {
+      measure = document.createElement('canvas').getContext('2d');
+      measure.font = `${em}px system-ui, "PingFang SC", sans-serif`;
+    }
+    const columns = [];
+    let required = 1, preferred = 1; // Outer halves of the collapsed borders
+    for (const header of table.rows[0].cells) {
+      const c = header.cellIndex;
+      if (widths[c]) {
+        // WebKit can shrink a <col> below its requested width in a narrow pane.
+        header.style.minWidth = widths[c]+'px';
+        required += widths[c];
+        preferred += widths[c];
+        continue;
+      }
+      const label = textWidth(header);
+      let peak = 0, total = 0;
+      for (let r=1; r<table.rows.length; r++) {
+        const width = textWidth(table.rows[r].cells[c]);
+        peak = Math.max(peak,width);
+        total += width;
+      }
+      // Keep short figures together, allow headers to wrap onto two lines
+      // and reserve up to eighteen full-width characters for prose.
+      const mean = total / Math.max(1,table.rows.length-1);
+      const demand = Math.max(label, (peak+mean)/2);
+      const compact = Math.min(4*em,Math.max(label,peak));
+      const heading = Math.min(6*em,label*0.56);
+      const prose = Math.min(18*em,demand*0.4);
+      const min = Math.max(minColumnWidth, Math.ceil(Math.max(compact,heading,prose))+cellInset);
+      const ideal = Math.max(min, Math.ceil(clamp(demand,Math.min(peak,8*em),28*em))+cellInset);
+      required += min;
+      preferred += ideal;
+      columns.push({header,min,ideal});
+    }
+    // Share spare room until the columns reach their preferred widths. CSS
+    // follows pane resizes without measuring every cell again or saving widths.
+    for (const {header,min,ideal} of columns) {
+      const share = (ideal-min)/Math.max(1,preferred-required);
+      header.style.minWidth = share
+        ? `clamp(${min}px, ${min}px + (100cqi - ${required}px) * ${share}, ${ideal}px)`
+        : min+'px';
+    }
+    table.closest('.note-table-scroll,.sima-table-block').style.setProperty('--table-fit',Math.min(1120,preferred)+'px');
+  }
   function mount(container,raw,options={}) {
     let model=parse(raw),active={row:0,column:0},anchor=null,rectangle=null,composing=false,menu=null,dragCleanup=null,destroyed=false,dragAnchor=null;const widths=normalizeWidths(options.widths);
     if(!model)throw Error('Invalid Markdown table');
@@ -165,20 +229,68 @@
     function notify(next,kind='structure',position=active){if(next===raw)return;raw=next;model=parse(raw);options.change?.(raw,{...position,kind});}
     function focus(row=active.row,column=active.column,select=false){if(destroyed)return;active={row:clamp(row,0,model.rows.length-1),column:clamp(column,0,model.columns-1)};const cell=cellAt();if(!cell)return;for(const editing of table.querySelectorAll('.editing'))if(editing!==cell)editing.classList.remove('editing');cell.classList.add('editing');const input=cell.querySelector('textarea');input.focus();if(select)input.select();else input.setSelectionRange(input.value.length,input.value.length);paint();sourceSelection(input);options.activate?.(active);}
     function render(){table.replaceChildren();const cols=make('colgroup');model.align.forEach((_,i)=>{const col=make('col');if(widths[i])col.style.width=widths[i]+'px';cols.append(col);});table.append(cols);const head=make('thead'),body=make('tbody');table.append(head,body);
+      function resizeColumn(c, width) {
+        widths[c] = Math.max(minColumnWidth,width);
+        table.rows[0].cells[c].style.minWidth = widths[c]+'px';
+        cols.children[c].style.width = widths[c]+'px';
+      }
+      function finishResize() {
+        fitColumns(table,widths);
+        options.onWidthsChange?.([...widths]);
+      }
       model.rows.forEach((row,r)=>{const tr=make('tr');(r===0?head:body).append(tr);row.slice(0,model.columns).forEach((cell,c)=>{const td=make(r===0?'th':'td');td.dataset.row=r;td.dataset.column=c;td.setAttribute('role',r===0?'columnheader':'gridcell');td.tabIndex=0;td.style.textAlign=model.align[c]||'left';const view=make('div','sima-table-cell-view');view.textContent=cell.text.replace(/\\\|/g,'|').replace(/<br\s*\/?\s*>/gi,'\n')||'\u200b';if(options.renderInline){const result=options.renderInline(cell.text);if(typeof result==='string')view.innerHTML=result;else if(result)view.replaceChildren(result);}const input=make('textarea','sima-table-cell-input');input.value=cell.text;input.rows=Math.max(1,cell.text.split('\n').length);input.spellcheck=false;input.setAttribute('aria-label',(r===0?'表头':'第 '+r+' 行')+'，第 '+(c+1)+' 列');
-        input.addEventListener('compositionstart',()=>{composing=true;});input.addEventListener('compositionend',()=>{composing=false;updateInput(input,r,c);});input.addEventListener('input',()=>{if(!composing)updateInput(input,r,c);});input.addEventListener('select',()=>sourceSelection(input));input.addEventListener('keyup',()=>sourceSelection(input));input.addEventListener('focus',()=>{active={row:r,column:c};input._sourceRange={...model.rows[r][c]};paint();sourceSelection(input);});input.addEventListener('blur',()=>{if(composing)return;input.value=model.rows[r]?.[c]?.text||'';input._sourceRange=null;td.classList.remove('editing');view.textContent=input.value.replace(/\\\|/g,'|')||'\u200b';if(options.renderInline){const result=options.renderInline(input.value);if(typeof result==='string')view.innerHTML=result;else if(result)view.replaceChildren(result);}});
+        input.addEventListener('compositionstart',()=>{composing=true;});input.addEventListener('compositionend',()=>{composing=false;updateInput(input,r,c);});input.addEventListener('input',()=>{if(!composing)updateInput(input,r,c);});input.addEventListener('select',()=>sourceSelection(input));input.addEventListener('keyup',()=>sourceSelection(input));input.addEventListener('focus',()=>{active={row:r,column:c};input._sourceRange={...model.rows[r][c]};paint();sourceSelection(input);});input.addEventListener('blur',()=>{if(composing)return;input.value=model.rows[r]?.[c]?.text||'';input._sourceRange=null;td.classList.remove('editing');view.textContent=input.value.replace(/\\\|/g,'|')||'\u200b';if(options.renderInline){const result=options.renderInline(input.value);if(typeof result==='string')view.innerHTML=result;else if(result)view.replaceChildren(result);}
+          if (input._widthChanged && !destroyed && table.contains(input)) {
+            input._widthChanged=false;
+            fitColumns(table,widths);
+          }
+        });
         const content = make('div','sima-table-cell-content');
         content.append(view,input);
         td.append(content);
         td.addEventListener('pointerdown',e=>{if(e.target===input||e.target.closest('.sima-table-resize'))return;if(e.target.closest('a'))return;e.preventDefault();if(e.shiftKey){anchor=anchor||{...active};rectangle={top:Math.min(anchor.row,r),bottom:Math.max(anchor.row,r),left:Math.min(anchor.column,c),right:Math.max(anchor.column,c)};active={row:r,column:c};paint();table.focus();}else {anchor={row:r,column:c};rectangle=null;focus(r,c);} });
         td.addEventListener('pointerdown',e=>{if(!e.shiftKey&&e.target!==input&&!e.target.closest('.sima-table-resize')&&!e.target.closest('a'))dragAnchor={row:r,column:c};});td.addEventListener('pointerenter',e=>{if(!dragAnchor||e.buttons!==1||(dragAnchor.row===r&&dragAnchor.column===c))return;anchor=dragAnchor;active={row:r,column:c};rectangle={top:Math.min(anchor.row,r),bottom:Math.max(anchor.row,r),left:Math.min(anchor.column,c),right:Math.max(anchor.column,c)};paint();});
         td.addEventListener('focus',e=>{if(e.target===td)focus(r,c);});td.addEventListener('dblclick',()=>{rectangle=null;focus(r,c,true);});td.addEventListener('contextmenu',e=>{if(e.target instanceof HTMLTextAreaElement && e.target.selectionStart!==e.target.selectionEnd)return;e.preventDefault();if(rectangle && (r<rectangle.top || r>rectangle.bottom || c<rectangle.left || c>rectangle.right)) rectangle=null;active={row:r,column:c};paint();openMenu(e.clientX,e.clientY);});
-        if(r===0){const grip=make('span','sima-table-resize');grip.setAttribute('role','separator');grip.setAttribute('aria-label','调整第 '+(c+1)+' 列宽');grip.setAttribute('aria-orientation','vertical');grip.tabIndex=0;grip.addEventListener('pointerdown',e=>{e.preventDefault();e.stopPropagation();const start=e.clientX,initial=td.getBoundingClientRect().width;const move=ev=>{widths[c]=Math.max(64,initial+ev.clientX-start);cols.children[c].style.width=widths[c]+'px';};const stop=()=>{document.removeEventListener('pointermove',move);document.removeEventListener('pointerup',stop);dragCleanup=null;options.onWidthsChange?.([...widths]);};document.addEventListener('pointermove',move);document.addEventListener('pointerup',stop);dragCleanup=stop;});grip.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();widths[c]=Math.max(64,(widths[c]||td.getBoundingClientRect().width)+(e.key==='ArrowLeft'?-16:16));cols.children[c].style.width=widths[c]+'px';options.onWidthsChange?.([...widths]);});td.append(grip);}tr.append(td);});});paint();}
+        if (r===0) {
+          const grip=make('span','sima-table-resize');
+          grip.setAttribute('role','separator');
+          grip.setAttribute('aria-label','调整第 '+(c+1)+' 列宽');
+          grip.setAttribute('aria-orientation','vertical');
+          grip.tabIndex=0;
+          grip.addEventListener('pointerdown',e=>{
+            e.preventDefault();
+            e.stopPropagation();
+            const start=e.clientX,initial=td.getBoundingClientRect().width;
+            const move=ev=>resizeColumn(c,initial+ev.clientX-start);
+            const stop=()=>{
+              document.removeEventListener('pointermove',move);
+              document.removeEventListener('pointerup',stop);
+              dragCleanup=null;
+              finishResize();
+            };
+            document.addEventListener('pointermove',move);
+            document.addEventListener('pointerup',stop);
+            dragCleanup=stop;
+          });
+          grip.addEventListener('keydown',e=>{
+            if (!['ArrowLeft','ArrowRight'].includes(e.key)) return;
+            e.preventDefault();
+            resizeColumn(c,(widths[c]||td.getBoundingClientRect().width)+(e.key==='ArrowLeft'?-16:16));
+            finishResize();
+          });
+          td.append(grip);
+        }
+        tr.append(td);
+      });});
+      fitColumns(table,widths);
+      paint();
+    }
     function updateInput(input,r,c) {
       active={row:r,column:c};
       const change=editCell(model,r,c,input.value,input._sourceRange||model.rows[r][c]);
       input._sourceRange={start:change.start,end:change.end};
       notify(change.raw,'input');
+      input._widthChanged=true;
       input.previousElementSibling.textContent=input.value.replace(/\\\|/g,'|')||'\u200b';
       sourceSelection(input);
     }
@@ -324,6 +436,6 @@
       render();
     },getRaw:()=>raw,getSelection:()=>({...selected()}),select(top,left,bottom=top,right=left){anchor={row:top,column:left};active={row:top,column:left};rectangle={top:clamp(Math.min(top,bottom),0,model.rows.length-1),bottom:clamp(Math.max(top,bottom),0,model.rows.length-1),left:clamp(Math.min(left,right),0,model.columns-1),right:clamp(Math.max(left,right),0,model.columns-1)};paint();},destroy(){destroyed=true;document.removeEventListener('sima:menu-language',localizeToolbar);closeMenu();dragCleanup?.();container.removeEventListener('beforecut',enableGridClipboard);container.removeEventListener('beforecopy',enableGridClipboard);container.removeEventListener('keydown',keydown);container.removeEventListener('copy',clipboardEvent);container.removeEventListener('cut',clipboardEvent);container.removeEventListener('paste',paste);container.removeEventListener('click',clickLink);document.removeEventListener('pointerup',pointerup);}};
   }
-  global.SimaTables={parse,splitRow,serialize,setCell,operate,parseTSV,copyRectangle,pasteRectangle,normalizeWidths,changeWidths,create,mount};
+  global.SimaTables={parse,splitRow,serialize,setCell,operate,parseTSV,copyRectangle,pasteRectangle,normalizeWidths,changeWidths,create,fitColumns,mount};
   if(typeof module!=='undefined'&&module.exports)module.exports=global.SimaTables;
 })(typeof window!=='undefined'?window:globalThis);

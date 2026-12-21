@@ -110,6 +110,10 @@ extension Workspace {
         attempt {
             guard let company = project else { return }
             let url = try Files.child(company.url, path)
+            if Self.isWebDocument(url) {
+                try openAsset(url)
+                return
+            }
             guard fm.fileExists(atPath: url.path), launch(url) else { throw Failure("无法打开文件：" + url.lastPathComponent) }
         }
     }
@@ -129,8 +133,14 @@ extension Workspace {
               let target = url.queryItems?.first(where: { $0.name == "target" })?.value,
               let owner = (projects + stocks).first(where: { $0.id == id }) else { throw Failure("找不到链接对应的研究项目。") }
         if target.hasPrefix("file:documents/"), owner.info.stock != nil {
-            let url = try Files.child(owner.url, String(target.dropFirst(5)))
-            guard fm.fileExists(atPath: url.path), NSWorkspace.shared.open(url) else { throw Failure("无法打开公司文档。") }
+            let path = String(target.dropFirst(5))
+            let file = try Files.child(owner.url, path)
+            guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+                throw Failure("无法打开公司文档。")
+            }
+            if Self.isWebDocument(file) {
+                open(owner, at: .doc(path), fragment: url.fragment)
+            } else if !NSWorkspace.shared.open(file) { throw Failure("无法打开公司文档。") }
             return
         }
         let dest = Place(target)

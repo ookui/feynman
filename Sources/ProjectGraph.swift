@@ -1,5 +1,5 @@
 import SwiftUI
-import WebKit
+import AppKit
 import UniformTypeIdentifiers
 
 struct ProjectGraphData: Codable, Equatable {
@@ -84,29 +84,83 @@ struct ProjectGraphData: Codable, Equatable {
 struct ProjectGraph: NSViewRepresentable {
     @ObservedObject var model: Workspace
     var atlas = false
-    @MainActor final class Surface: WKWebView, WKNavigationDelegate, WKScriptMessageHandler {
+    @MainActor final class Surface: NSView {
         weak var model: Workspace?
         let atlas: Bool
-        var ready = false
-        var data: ProjectGraphData?
+        private let title = NSTextField(labelWithString: "")
+        private let counts = NSTextField(labelWithString: "")
+        private let scale = NSTextField(labelWithString: "100%")
+        private let smaller = NSButton(title: "−", target: nil, action: nil)
+        private let larger = NSButton(title: "+", target: nil, action: nil)
+        private let fit = NSButton(title: "适应窗口", target: nil, action: nil)
+        private let divider = NSBox()
+        let canvas = NativeGraphCanvas(frame: .zero)
+        private(set) var data: ProjectGraphData?
+
+        override var isFlipped: Bool { true }
+
         init(model: Workspace, atlas: Bool) {
             self.model = model
             self.atlas = atlas
-            super.init(frame: .zero, configuration: WKWebViewConfiguration())
-            navigationDelegate = self
+            super.init(frame: .zero)
+            wantsLayer = true
+            layer?.backgroundColor = NSColor(srgbRed: 0.98, green: 0.98, blue: 0.985, alpha: 1).cgColor
+            layer?.borderColor = NSColor(srgbRed: 0.83, green: 0.84, blue: 0.86, alpha: 1).cgColor
+            layer?.borderWidth = 1
+            layer?.cornerRadius = 9
+            layer?.masksToBounds = true
+            title.stringValue = atlas ? "专题与个股" : "项目关系图"
+            title.font = .boldSystemFont(ofSize: 13)
+            counts.textColor = .secondaryLabelColor
+            counts.lineBreakMode = .byTruncatingTail
+            scale.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            scale.alignment = .center
+            divider.boxType = .separator
+            for button in [smaller, larger, fit] {
+                button.target = self
+                button.action = #selector(adjustZoom(_:))
+                button.controlSize = .small
+                button.bezelStyle = .rounded
+                button.font = .systemFont(ofSize: 12)
+                addSubview(button)
+            }
+            smaller.setAccessibilityLabel("缩小")
+            larger.setAccessibilityLabel("放大")
+            canvas.setAccessibilityElement(true)
+            canvas.setAccessibilityRole(.group)
+            canvas.setAccessibilityLabel(atlas ? "Atlas 专题与个股关系图，双击节点打开" : "项目关系图，双击节点打开")
+            canvas.onOpen = { [weak self] path in self?.open(path) }
+            canvas.onZoom = { [weak self] percent in
+                let label = String(percent) + "%"
+                if self?.scale.stringValue != label { self?.scale.stringValue = label }
+            }
+            addSubview(title)
+            addSubview(counts)
+            addSubview(scale)
+            addSubview(divider)
+            addSubview(canvas)
         }
         required init?(coder: NSCoder) { nil }
 
-        func loadGraphPage() {
-            ready = false
-            if let url = Bundle.main.url(forResource: "graph", withExtension: "html") {
-                loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
-            }
+        override func layout() {
+            super.layout()
+            let width = bounds.width
+            let right = max(0, width - 8)
+            let controls = right - 199
+            let nameWidth = min(76, max(0, controls - 10))
+            title.frame = CGRect(x: 10, y: 9, width: nameWidth, height: 18)
+            counts.frame = CGRect(x: 92, y: 9, width: max(0, controls - 96), height: 18)
+            smaller.frame = CGRect(x: controls, y: 6, width: 31, height: 24)
+            scale.frame = CGRect(x: controls+31, y: 10, width: 56, height: 18)
+            larger.frame = CGRect(x: controls+87, y: 6, width: 31, height: 24)
+            fit.frame = CGRect(x: right-78, y: 6, width: 78, height: 24)
+            divider.frame = CGRect(x: 1, y: 34, width: max(0,width-2), height: 1)
+            canvas.frame = CGRect(x: 1, y: 35, width: max(0,width-2), height: max(0,bounds.height-36))
         }
 
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            ready = false
-            if superview != nil { loadGraphPage() }
+        @objc private func adjustZoom(_ sender: NSButton) {
+            if sender === fit { canvas.fit() }
+            else { canvas.zoom(by: sender === larger ? 1.35 : 1/1.35) }
         }
 
         func attach(to host: NSView) {
@@ -114,27 +168,24 @@ struct ProjectGraph: NSViewRepresentable {
             frame = host.bounds
             autoresizingMask = [.width, .height]
             host.addSubview(self)
-            configuration.userContentController.add(self, name: "graph")
-            if ready {
-                evaluateJavaScript("projectGraph.pause(false)")
-                draw()
-            } else if !isLoading {
-                loadGraphPage()
-            }
+            canvas.resume()
         }
 
         func detach() {
-            configuration.userContentController.removeScriptMessageHandler(forName: "graph")
-            if ready { evaluateJavaScript("projectGraph.pause(true)") }
+            canvas.pause()
             removeFromSuperview()
         }
-        func draw() {
-            guard ready, superview != nil, let data, let value = try? json(data) else { return }
-            evaluateJavaScript("updateGraph(" + value + ", " + (atlas ? "true" : "false") + ")")
+
+        func update(_ next: ProjectGraphData) {
+            guard data != next else { return }
+            data = next
+            counts.stringValue = "\(next.nodes.count) 节点 · \(next.edges.count) 关系"
+            counts.toolTip = counts.stringValue
+            canvas.update(nodes: next.nodes, edges: next.edges)
         }
-        func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) { ready = true; draw() }
-        @MainActor func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard let model, superview != nil, let path = message.body as? String, data?.nodes.contains(where: { $0.path == path }) == true else { return }
+
+        private func open(_ path: String) {
+            guard let model, superview != nil, data?.nodes.contains(where: { $0.path == path }) == true else { return }
             if atlas {
                 let stock = path.hasPrefix("stock/")
                 if let p = (stock ? model.stocks : model.projects).first(where: { (stock ? "stock/" : "topic/") + $0.id == path }) {
@@ -165,10 +216,7 @@ struct ProjectGraph: NSViewRepresentable {
     func updateNSView(_ host: NSView, context: Context) {
         guard let surface = host.subviews.first as? Surface else { return }
         let next = atlas ? ProjectGraphData(projects: model.projects, stocks: model.stocks) : ProjectGraphData(model.snapshot, hidden: model.hiddenGraphFilters)
-        if surface.data != next {
-            surface.data = next
-            surface.draw()
-        }
+        surface.update(next)
     }
 
     static func dismantleNSView(_ host: NSView, coordinator: Void) {

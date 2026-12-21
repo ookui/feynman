@@ -12,14 +12,24 @@ target=arm64-apple-macos14.0
 clang -isysroot "$sdk" -target "$target" -O2 Helpers/FeynmanTTY.c -o "$app/Contents/MacOS/FeynmanTTY"
 swiftc -sdk "$sdk" -swift-version 5 -O -whole-module-optimization -target "$target" -module-cache-path "${TMPDIR:-/tmp}/feynman-swift-modules" Sources/*.swift -o "$app/Contents/MacOS/Feynman"
 codesign --force --sign - "$app/Contents/MacOS/FeynmanTTY"
+Helpers/HTMLReport/build.sh "$app/Contents/PlugIns" "$sdk" "$target"
 cp Info.plist "$app/Contents/"
-ditto Resources "$app/Contents/Resources"
+for resource in Resources/{Feynman.icns,RelationIcons,*.lproj,*-schema.json}; do
+    ditto "$resource" "$app/Contents/Resources/${resource:t}"
+done
+if otool -L "$app/Contents/MacOS/Feynman" | grep -Eq '/(WebKit|JavaScriptCore)\.framework/'; then
+    print -u2 "Unexpected browser dependency in Feynman"
+    exit 1
+fi
 codesign --force --sign - "$app"
-codesign --verify --strict "$app"
+codesign --verify --deep --strict "$app"
 mkdir -p build
-ditto "$app" build/Feynman.app
-# macOS uses the bundle's modification date when refreshing its cached Dock icon.
-touch build/Feynman.app
-# Publish the archive from the same signed bundle as the local app.
 ditto -c -k --sequesterRsrc --keepParent "$app" "$work/Feynman-macOS.zip"
+# Replace the entire bundle. Merging would retain obsolete resources.
+if [[ -e build/Feynman.app ]]; then mv build/Feynman.app "$work/previous.app"; fi
+if ! mv "$app" build/Feynman.app; then
+    if [[ -e "$work/previous.app" ]]; then mv "$work/previous.app" build/Feynman.app; fi
+    exit 1
+fi
+touch build/Feynman.app
 mv -f "$work/Feynman-macOS.zip" build/Feynman-macOS.zip

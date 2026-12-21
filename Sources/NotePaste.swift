@@ -2,7 +2,7 @@ import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
-final class NoteTextView: NSTextView {
+class NoteTextView: NSTextView {
     var noteURL: URL?
     var onPasteError: ((Error) -> Void)?
 
@@ -164,17 +164,7 @@ enum NotePaste {
         }
         if let data = board.data(forType: .rtf),
            let rich = NSAttributedString(rtf: data, documentAttributes: nil) {
-            var hasTable = false
-            rich.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: rich.length)) { value, _, stop in
-                if (value as? NSParagraphStyle)?.textBlocks.contains(where: { $0 is NSTextTableBlock }) == true {
-                    hasTable = true
-                    stop.pointee = true
-                }
-            }
-            if hasTable, let html = try? rich.data(from: NSRange(location: 0, length: rich.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.html]),
-               let string = String(data: html, encoding: .utf8), let value = try htmlMarkdown(string, beside: note) {
-                return value
-            }
+            if let table = richTable(rich) { return table }
             var result = ""
             rich.enumerateAttribute(.link, in: NSRange(location: 0, length: rich.length)) { value, range, _ in
                 let label = (rich.string as NSString).substring(with: range)
@@ -184,6 +174,46 @@ enum NotePaste {
             if result != rich.string { return tabularText(result) ?? result }
         }
         return plain.map { tabularText($0) ?? plainMarkdown($0, selection: selection) }
+    }
+
+    // Decode the AppKit table blocks directly. Exporting RTF through an
+    // HTML document writer would load a browser framework just to paste cells.
+    static func richTable(_ text: NSAttributedString) -> String? {
+        var result = [String](), rows = [[String]](), cursor = 0
+        var table: NSTextTable?
+        let source = text.string as NSString
+        func flush() {
+            if let grid = markdownTable(rows) { result.append("\n\n" + grid + "\n\n") }
+            rows = []
+            table = nil
+        }
+        var found = false
+        while cursor < text.length {
+            let r = source.paragraphRange(for: NSRange(location:cursor,length:0))
+            let style = text.attribute(.paragraphStyle,at:cursor,effectiveRange:nil) as? NSParagraphStyle
+            let value = NSMutableString()
+            text.enumerateAttribute(.link,in:r) { destination, span, _ in
+                let label = source.substring(with: span)
+                let href = (destination as? URL)?.absoluteString ?? destination as? String
+                value.append(href.map { link(label, $0) } ?? label)
+            }
+            if let cell = style?.textBlocks.first(where: { $0 is NSTextTableBlock }) as? NSTextTableBlock {
+                if table !== cell.table { flush(); table = cell.table }
+                let row = cell.startingRow, col = cell.startingColumn
+                guard row >= 0, row < 10000, col >= 0, col < 1000 else { return nil }
+                found = true
+                while rows.count <= row { rows.append([]) }
+                while rows[row].count <= col { rows[row].append("") }
+                if !rows[row][col].isEmpty { rows[row][col] += "<br>" }
+                rows[row][col] += (value as String).clean
+            } else {
+                if table != nil { flush() }
+                result.append(value as String)
+            }
+            cursor = NSMaxRange(r)
+        }
+        flush()
+        return found ? result.joined().clean : nil
     }
 
     private static func isImageType(_ type: NSPasteboard.PasteboardType) -> Bool {

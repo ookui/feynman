@@ -1,399 +1,481 @@
 import SwiftUI
-import WebKit
-import ImageIO
-import UniformTypeIdentifiers
+import AppKit
 
-struct Mark: Codable, Equatable {
-    var id: String; var kind: String; var title: String; var anchor: Anchor
-}
-struct ReaderData: Codable, Equatable {
-    var file: String; var body: String; var marks: [Mark]; var focus: Anchor?; var extract: Bool; var scroll: Double
-    var deletedIDs: [String]; var deletedPaths: [String]; var fragment: String?
-    var questionHistory: [ResearchTurn]?
-    var searchLanding: SearchOccurrence?
-    var searchNavigation: UUID?
-    var sourceOffset: Int?
-    var editID: UUID?
-    var initialCommand: String?
-    var initialInsertion: String?
-    var viewportY: Double?
-    var selectionLength: Int?
-    var editOffset: Int?
-    var editable: Bool?
-    var doubleClickDelay: Double?
-    var highlightColor: String?
-    var kinds: [String]?
-}
-final class NoteWebView: WKWebView {
-    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
-        super.willOpenMenu(menu, with: event)
-        guard let bridge = navigationDelegate as? Reader.Bridge, bridge.data?.editable == true,
-              bridge.rich || menu.items.contains(where: {
-                  $0.action == NSSelectorFromString("copy:") || $0.identifier?.rawValue == "WKMenuItemIdentifierCopy"
-              }) else { return }
-        menu.addItem(.separator())
-        let actions = [
-            (NSLocalizedString("Highlight", comment: "Context menu action to highlight selected text"), "format.highlight"),
-            (NSLocalizedString("Color…", comment: "Context menu action to choose a highlight color"), "format.highlight.choose")
-        ]
-        for (title, command) in actions {
-            let item = menu.addItem(withTitle: title, action: #selector(highlightSelection(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = command
-        }
-    }
-
-    @objc private func highlightSelection(_ item: NSMenuItem) {
-        guard let command = item.representedObject as? String else { return }
-        callAsyncJavaScript("performEditorCommand(command)", arguments: ["command": command], in: nil, in: .page, completionHandler: nil)
-    }
+struct Mark: Equatable {
+    var id: String
+    var kind: String
+    var title: String
+    var anchor: Anchor
 }
 
-struct Reader: NSViewRepresentable {
+struct Reader: View {
     @ObservedObject var model: Workspace
     var path: String
     var bodyText: String
     var extract = false
     var questionHistory: [ResearchTurn]? = nil
     var allowsEditing = true
-    @AppStorage("textHighlightColor") var highlightColor = "person"
-    func makeCoordinator() -> Bridge { Bridge(model) }
-    func makeNSView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "attachmentLink")
-        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "attachmentImport")
-        config.setURLSchemeHandler(context.coordinator, forURLScheme: "feynman-image")
-        config.setURLSchemeHandler(context.coordinator, forURLScheme: "feynman-media")
-        config.userContentController.add(context.coordinator, name: "reader")
-        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "linkCatalog")
-        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "notePaste")
-        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "tableCopy")
-        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "selectionClipboard")
-        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "imageImport")
-        let web = NoteWebView(frame: .zero, configuration: config)
-        web.navigationDelegate = context.coordinator
-        if let url = Bundle.main.url(forResource: "reader", withExtension: "html") { web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent()) }
-        return web
-    }
-    func updateNSView(_ web: WKWebView, context: Context) {
-        let marks = model.snapshot.entries.flatMap { e in e.anchors.filter { $0.report == path }.map { Mark(id: e.id, kind: e.kind.rawValue, title: e.title, anchor: $0) } }
-        let bridge = context.coordinator
-        let scroll = bridge.data?.file == path ? bridge.data!.scroll : UserDefaults.standard.double(forKey: bridge.scrollKey(path))
-        let editable = allowsEditing && model.canEditNote(path)
-        let note = model.inlineNote.flatMap { editable && $0.path == path && $0.mode != .title ? $0 : nil }
-        model.readerWeb = web
-        let rich = note?.mode == .rich
-        if bridge.rich != rich {
-            bridge.ready = false; bridge.rich = rich
-            if let url = Bundle.main.url(forResource: rich ? "markdown" : "reader", withExtension: "html") { web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent()) }
-        }
-        let data = ReaderData(file: path, body: bodyText, marks: marks, focus: model.focus, extract: extract, scroll: scroll,
-                              deletedIDs: model.snapshot.deletedIDs.sorted(), deletedPaths: model.snapshot.deletedPaths.sorted(), fragment: model.headingFragment, questionHistory: questionHistory,
-                              searchLanding: model.searchLanding.flatMap { $0.path == path ? $0 : nil }, searchNavigation: model.searchNavigation,
-                              sourceOffset: model.readingPosition.flatMap { $0.path == path ? $0.offset : nil },
-                              editID: note?.id, initialCommand: note?.initialCommand, initialInsertion: note?.initialInsertion, viewportY: note?.viewportY, selectionLength: note?.selectionLength, editOffset: note?.caret,
-                              editable: editable, doubleClickDelay: NSEvent.doubleClickInterval * 1000,
-                              highlightColor: highlightColor,
-                              kinds: model.project?.info.stock == nil ? nil : Kind.companyKinds.filter { $0 != .references }.map(\.rawValue))
-        if bridge.data?.file != path || bridge.data?.editID != data.editID {
-            bridge.attachmentImports.removeAll()
-        } else if bridge.ready, rich, let note {
-            // markdown.js owns this session's text and ignores repeat renders.
-            // Keep the native snapshot current without echoing the document.
-            let colorChanged = bridge.data?.highlightColor != highlightColor
-            bridge.data = data
-            if colorChanged {
-                web.callAsyncJavaScript("if (session?.editID === id) ManualHighlight.useColor(color)",
-                    arguments: ["id": note.id.uuidString, "color": highlightColor], in: nil, in: .page, completionHandler: nil)
+    @State private var expanded = false
+    @State private var turnID: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ReaderSurface(reader: self, text: bodyText, primary: true)
+            if let history = questionHistory, !history.isEmpty {
+                Divider()
+                DisclosureGroup("追问记录（\(history.count)）", isExpanded: $expanded) {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            ForEach(history) { turn in
+                                Button {
+                                    turnID = turnID == turn.id ? nil : turn.id
+                                } label: {
+                                    Label(turn.question, systemImage: turnID == turn.id ? "chevron.down" : "chevron.right")
+                                        .multilineTextAlignment(.leading).foregroundStyle(leaf)
+                                }.buttonStyle(.plain)
+                                if turnID == turn.id {
+                                    Text(turn.date).font(.caption).foregroundStyle(.secondary)
+                                    ReaderSurface(reader: self, text: turn.answer, primary: false)
+                                        .frame(minHeight: 210).id(turn.id)
+                                }
+                            }
+                        }.padding(.vertical, 6)
+                    }.frame(maxHeight: 310)
+                }.padding(.horizontal, 22).padding(.vertical, 10)
             }
+        }.onChange(of: path) { _, _ in expanded = false; turnID = nil }
+    }
+}
+
+private struct ReaderSurface: NSViewRepresentable {
+    let reader: Reader
+    let text: String
+    let primary: Bool
+    func makeNSView(context: Context) -> NativeReaderView { NativeReaderView(model: reader.model) }
+    func updateNSView(_ view: NativeReaderView, context: Context) {
+        let m = reader.model
+        let path = reader.path
+        if primary && (reader.allowsEditing || m.currentNotePath == path) { m.noteReader = view }
+        view.present(path: path, body: text, editable: primary && reader.allowsEditing && m.canEditNote(path),
+                     extract: primary && reader.extract, primary: primary)
+    }
+    static func dismantleNSView(_ view: NativeReaderView, coordinator: ()) { view.detach() }
+}
+
+/// TextKit and the persisted anchors share UTF-16 offsets, even during IME input.
+@MainActor final class NativeReaderView: NSScrollView, NSTextViewDelegate, @preconcurrency NSTextStorageDelegate {
+    let model: Workspace
+    let text = NativeNoteText(frame: .zero)
+    var storage: NSTextStorage { text.textStorage! }
+    var source: NSMutableString { storage.mutableString }
+    var documentRange: NSRange { NSRange(location: 0, length: storage.length) }
+    let edits = UndoManager()
+    var path = "", projectID = ""
+    var editable = false, extract = false, primary = true
+    var applying = false, changingBlock = false, trackingMouse = false
+    var activeLine: NSRange?
+    var editID: UUID?
+    var pendingEdit: NSRange?
+    var pendingStructural = false
+    var blocks: [NativeNoteBlock] = []
+    weak var focusedTable: NativeTableView?
+    weak var imageReferenceBar: ImageReferenceBar?
+    var marks: [Mark] = []
+    var passages: [(NSRange,Mark)] = []
+    var previousFocus: Anchor?
+    var previousFragment: String?
+    var searchNavigation: UUID?
+    var lastHit: SearchOccurrence?
+    var searchRange: NSRange?
+    var persistentScroll = false
+    var scrollSave: Task<Void,Never>?
+    var delayedLayout = false
+    var needsBlockSizing = false
+    var needsAllBlocks = false
+    var deferredBlocks: Task<Void, Never>?
+    var editingSource: Int?
+    var lastWidth: CGFloat = 0
+    var preferencesKey: String { "scroll." + projectID + "." + path }
+    var composing: Bool { text.hasMarkedText() || focusedTable?.composing == true }
+    var draft: InlineNoteDraft? {
+        guard editable, let note = model.inlineNote, note.path == path, note.mode != .title,
+              note.project.id == projectID else { return nil }
+        return note
+    }
+
+    init(model: Workspace) {
+        self.model = model
+        super.init(frame: NSRect(x: 0, y: 0, width: 720, height: 540))
+        drawsBackground = false
+        hasVerticalScroller = true
+        autohidesScrollers = true
+        borderType = .noBorder
+        text.owner = self
+        text.frame = NSRect(origin: .zero, size: contentSize)
+        text.drawsBackground = false
+        text.isRichText = true
+        text.isEditable = false
+        text.isSelectable = true
+        text.isVerticallyResizable = true
+        text.isHorizontallyResizable = false
+        text.minSize = .zero
+        text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        text.autoresizingMask = [.width]
+        text.textContainer?.widthTracksTextView = true
+        text.textContainer?.lineFragmentPadding = 0
+        text.textContainerInset = NSSize(width: 36, height: 24)
+        text.isAutomaticQuoteSubstitutionEnabled = false
+        text.isAutomaticDashSubstitutionEnabled = false
+        text.isAutomaticTextReplacementEnabled = false
+        text.isAutomaticLinkDetectionEnabled = false
+        text.isAutomaticDataDetectionEnabled = false
+        text.isAutomaticSpellingCorrectionEnabled = false
+        text.isContinuousSpellCheckingEnabled = false
+        text.usesFindBar = true
+        text.usesFontPanel = false
+        text.allowsUndo = true
+        text.insertionPointColor = .systemBlue
+        text.linkTextAttributes = [.foregroundColor: NSColor(calibratedRed: 0.22, green: 0.35, blue: 0.53, alpha: 1),
+                                   .underlineStyle: NSUnderlineStyle.single.rawValue]
+        text.onPasteError = { [weak model] error in model?.error = error.localizedDescription }
+        text.registerForDraggedTypes([.fileURL, .URL, .png, .tiff])
+        documentView = text
+        text.delegate = self
+        storage.delegate = self
+        contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
+            name: NSView.boundsDidChangeNotification, object: contentView)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func detach() {
+        dismissImageReference()
+        dismissExtraction()
+        saveScroll()
+        scrollSave?.cancel()
+        deferredBlocks?.cancel()
+        if model.noteReader === self { model.noteReader = nil }
+        text.delegate = nil
+        storage.delegate = nil
+        edits.removeAllActions()
+        NotificationCenter.default.removeObserver(self)
+    }
+    func saveScroll() {
+        guard primary, persistentScroll, !path.isEmpty else { return }
+        UserDefaults.standard.set(max(0, contentView.bounds.minY), forKey: preferencesKey)
+    }
+    @objc func scrolled() {
+        if !applying, deferredBlocks != nil { scheduleBlockLayout(visibleOnly: true) }
+        guard !applying, persistentScroll, primary else { return }
+        scrollSave?.cancel()
+        scrollSave = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { self?.saveScroll() }
+        }
+    }
+    override func layout() {
+        super.layout()
+        let width = contentSize.width
+        guard width > 50, abs(width - lastWidth) > 0.5 else { return }
+        lastWidth = width
+        text.textContainerInset = NSSize(width: max(min(width * 0.08, 36), (width - 748) / 2), height: 24)
+        if !blocks.isEmpty { scheduleBlockLayout(resize: true) }
+    }
+
+    func present(path: String, body: String, editable: Bool, extract: Bool = false, primary: Bool = true) {
+        let changedFile = self.path != path || projectID != (model.project?.id ?? "") || self.primary != primary
+        if changedFile {
+            dismissImageReference()
+            saveScroll()
+            persistentScroll = false
+            scrollSave?.cancel()
+            deferredBlocks?.cancel()
+            deferredBlocks = nil
+            self.path = path
+            projectID = model.project?.id ?? ""
+            self.primary = primary
+            previousFocus = nil
+            previousFragment = nil
+            searchNavigation = nil
+            lastHit = nil
+            searchRange = nil
+            editID = nil
+            blocks.forEach { $0.view.removeFromSuperview() }
+            blocks = []
+            passages = []
+            focusedTable = nil
+            activeLine = nil
+            editingSource = nil
+            dismissExtraction()
+        }
+        if self.editable != editable { dismissImageReference() }
+        self.extract = extract
+        self.editable = editable
+        let note = draft
+        let newSession = editID != note?.id
+        let value = note?.text ?? body
+        // Do not echo SwiftUI state into the active input method.
+        let replacing = changedFile || ((newSession || note == nil) && !source.isEqual(to: value))
+        let oldMarks = marks
+        marks = primary ? model.snapshot.entries.flatMap { item in
+            item.anchors.filter { $0.report == path }.map {
+                Mark(id: item.id, kind: item.kind.rawValue, title: item.title, anchor: $0)
+            }
+        } : []
+        applying = true
+        defer { applying = false }
+        editID = note?.id
+        if text.isEditable != editable { text.isEditable = editable }
+        text.noteURL = editable ? try? model.documentURL(path) : nil
+        if replacing {
+            dismissImageReference()
+            edits.removeAllActions()
+            activeLine = nil
+            storage.setAttributedString(NSAttributedString(string: value))
+            pendingEdit = nil
+            pendingStructural = false
+            styleDocument()
+            text.setSelectedRange(NSRange(location: min(storage.length, note?.caret ?? 0), length: 0))
+        } else if newSession && note == nil {
+            focusedTable = nil
+            setActiveLine(nil)
+            if editingSource != nil { editingSource = nil; styleDocument() }
+        }
+        for block in blocks {
+            (block.view as? NativeTableView)?.isEditable = editable
+            (block.view as? NativeMediaView)?.isEditable = editable
+        }
+        if replacing || newSession || oldMarks != marks || previousFocus != model.focus {
+            refreshPassages()
+        }
+        let landing = primary ? model.searchLanding.flatMap { $0.path == path ? $0 : nil } : nil
+        let navigate = changedFile || (primary && (lastHit != landing || searchNavigation != model.searchNavigation ||
+            previousFocus != model.focus || previousFragment != model.headingFragment))
+        lastHit = landing
+        searchNavigation = model.searchNavigation
+        previousFocus = model.focus
+        previousFragment = model.headingFragment
+        if navigate || replacing {
+            showSearch(landing)
+            let target = destination()
+            let y = changedFile && primary ? UserDefaults.standard.double(forKey: preferencesKey) : contentView.bounds.minY
+            let expectedPath = path
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.path == expectedPath else { return }
+                self.layoutSubtreeIfNeeded()
+                self.positionBlocks()
+                if let target, NSMaxRange(target) <= self.storage.length {
+                    self.text.scrollRangeToVisible(target)
+                } else if changedFile {
+                    self.contentView.scroll(to: NSPoint(x: 0, y: min(y, max(0, self.text.bounds.height - self.contentSize.height))))
+                    self.reflectScrolledClipView(self.contentView)
+                }
+                self.persistentScroll = true
+            }
+        }
+        if newSession, let note, note.mode == .rich || note.mode == .document {
+            let id = note.id
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.draft?.id == id else { return }
+                self.focusText(at: note.caret)
+            }
+        }
+    }
+
+    func ensureDraft(_ mode: InlineNoteDraft.Mode = .paragraph) -> Bool {
+        guard editable, projectID == model.project?.id, !applying else { return false }
+        if let note = draft, note.id == editID { return true }
+        guard model.canEditNote(path) else { return false }
+        let previous = draft
+        if previous == nil {
+            let caret = min(text.selectedRange().location, storage.length)
+            model.beginInlineNote(path, offset: caret, mode: mode)
+        }
+        guard let note = draft else { return false }
+        guard source.isEqual(to: note.text) else {
+            if previous == nil, model.inlineNote === note { model.inlineNote = nil }
+            model.refresh()
+            model.notice = "正文已更新，请在新版上继续编辑。"
+            return false
+        }
+        editID = note.id
+        return true
+    }
+    func focusText(at offset: Int) {
+        let offset = max(0, min(offset, storage.length))
+        focusedTable = nil
+        window?.makeFirstResponder(text)
+        text.setSelectedRange(NSRange(location: offset, length: 0))
+        if let draft { draft.caret = offset; setActiveLine(line(at: offset)) }
+        text.scrollRangeToVisible(text.selectedRange())
+    }
+    func line(at offset: Int) -> NSRange {
+        source.paragraphRange(for: NSRange(location: min(max(0, offset), storage.length), length: 0))
+    }
+    func setActiveLine(_ next: NSRange?) {
+        guard !text.hasMarkedText(), next != activeLine else { return }
+        let old = activeLine
+        activeLine = next
+        for range in [old, next].compactMap({ $0 }) where range.location < storage.length {
+            let row = line(at: range.location)
+            if blocks.contains(where: { NSIntersectionRange($0.range, row).length > 0 }) { continue }
+            restyle(row)
+        }
+        if !blocks.isEmpty { scheduleBlockLayout(visibleOnly: true) }
+    }
+    func restyle(_ range: NSRange) {
+        guard range.length > 0, NSMaxRange(range) <= storage.length else { return }
+        storage.beginEditing()
+        NativeMarkdown.style(storage, range: range, active: activeLine, path: path)
+        NativeInlineMath.style(storage, range: range, active: activeLine)
+        storage.endEditing()
+    }
+    func styleDocument() {
+        storage.beginEditing()
+        NativeMarkdown.style(storage, range: documentRange, active: activeLine, path: path)
+        NativeInlineMath.style(storage, range: documentRange, active: activeLine)
+        rebuildBlocks()
+        storage.endEditing()
+        scheduleBlockLayout()
+    }
+    func undoManager(for view: NSTextView) -> UndoManager? { edits }
+    func undoEdit(redo: Bool) {
+        guard ensureDraft() else { return }
+        if let field = window?.firstResponder as? NSTextView, field !== text, field.isFieldEditor,
+           let manager = field.undoManager, manager !== edits, redo ? manager.canRedo : manager.canUndo {
+            if redo { manager.redo() } else { manager.undo() }
             return
         }
-        if bridge.data != data { bridge.data = data; bridge.render(web) }
+        text.breakUndoCoalescing()
+        if redo { edits.redo() } else { edits.undo() }
     }
-    static func dismantleNSView(_ web: WKWebView, coordinator: Bridge) {
-        coordinator.imagePreview?.close()
-        let controller = web.configuration.userContentController
-        coordinator.attachmentImports.removeAll()
-        controller.removeScriptMessageHandler(forName: "attachmentLink", contentWorld: .page)
-        controller.removeScriptMessageHandler(forName: "attachmentImport", contentWorld: .page)
-        controller.removeScriptMessageHandler(forName: "imageImport", contentWorld: .page)
-        controller.removeScriptMessageHandler(forName: "selectionClipboard", contentWorld: .page)
-        controller.removeScriptMessageHandler(forName: "linkCatalog", contentWorld: .page)
-        controller.removeScriptMessageHandler(forName: "reader")
-        controller.removeScriptMessageHandler(forName: "notePaste", contentWorld: .page)
-        controller.removeScriptMessageHandler(forName: "tableCopy", contentWorld: .page)
+    func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        guard let replacementString, ensureDraft() else { return false }
+        if !changingBlock && !edits.isUndoing && !edits.isRedoing {
+            let start = affectedCharRange.location, end = NSMaxRange(affectedCharRange)
+            func boundary(_ index: Int) -> Bool {
+                index < 0 || index >= source.length || [10,13,0x2028,0x2029].contains(source.character(at:index))
+            }
+            for block in blocks {
+                let intersection = NSIntersectionRange(affectedCharRange, block.range)
+                if intersection.length > 0 && intersection != block.range { return false }
+                if affectedCharRange.length == 0, start > block.range.location, start < NSMaxRange(block.range) {
+                    return false
+                }
+                // Deleting a line break outside the source can still join
+                // "</svg>" to the following paragraph and expose the entire XML.
+                if end == block.range.location,
+                   !(replacementString.last?.isNewline ?? boundary(start-1)) { return false }
+                if start == NSMaxRange(block.range),
+                   !(replacementString.first?.isNewline ?? boundary(end)) { return false }
+            }
+        }
+        if affectedCharRange.length > 0, NSMaxRange(affectedCharRange) <= storage.length {
+            let old = source.substring(with: affectedCharRange)
+            if old.contains("\n") || old.contains("|") || old.contains("<") { pendingStructural = true }
+        }
+        return true
     }
-    @MainActor final class Bridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply, WKURLSchemeHandler {
-        let model: Workspace; var data: ReaderData?; var ready = false
-        var attachmentImports: [String: AttachmentImport] = [:]
-        private var streams: [ObjectIdentifier: Task<Void, Never>] = [:]
-        var rich = false
-        var imagePreview: ReaderImagePanel?
-        init(_ model: Workspace) { self.model = model }
-        @objc func openItem(_ sender: NSMenuItem) {
-            if let id = sender.representedObject as? String { model.go(.entry(id)) }
+    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+                     range editedRange: NSRange, changeInLength delta: Int) {
+        guard !applying, editedMask.contains(.editedCharacters), let note = draft, editID == note.id else { return }
+        let oldLength = editedRange.length - delta
+        let replacement = source.substring(with: editedRange)
+        if !note.replaceText(start: editedRange.location, length: oldLength, with: replacement) {
+            note.text = textStorage.string
         }
-        func scrollKey(_ path: String) -> String { "scroll." + (model.project?.id ?? "") + "." + path }
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { ready = true; render(webView) }
-        func render(_ web: WKWebView) {
-            guard ready else { return }
-            guard let data, let raw = try? json(data) else { return }
-            web.evaluateJavaScript("render(" + raw + ")") { _, e in if let e { self.model.error = e.localizedDescription } }
+        let previous = NSRange(location: editedRange.location, length: max(0, oldLength))
+        pendingEdit = editedRange
+        pendingStructural = pendingStructural || replacement.contains("\n") || replacement.contains("|") ||
+            replacement.contains("~~~") || replacement.contains("![") || replacement.contains("<")
+        for block in blocks {
+            if NSMaxRange(previous) <= block.range.location {
+                block.range.location += delta
+            } else if previous.location < NSMaxRange(block.range) {
+                pendingStructural = true
+            }
+            (block.view as? NativeMediaView)?.sourceRange = block.range
         }
-        func localMedia(_ request: URL) throws -> (URL, String) {
-            guard ["feynman-image", "feynman-media"].contains(request.scheme), request.host == "local",
-                  let parts = URLComponents(url: request, resolvingAgainstBaseURL: false)?.queryItems,
-                  let path = parts.first(where: { $0.name == "file" })?.value,
-                  path == data?.file,
-                  let encoded = parts.first(where: { $0.name == "src" })?.value,
-                  let relative = encoded.removingPercentEncoding,
-                  !relative.hasPrefix("/"), URL(string: relative)?.scheme == nil else { throw Failure("图片路径无效。") }
-            let directory = try model.documentURL(path).deletingLastPathComponent()
-            let image = directory.appendingPathComponent(relative).standardizedFileURL.resolvingSymlinksInPath()
-            let key = try model.documentKey(for: image)
-            if key.hasPrefix("lakehouse:"), !path.hasPrefix("lakehouse:") { throw Failure("图片超出工作目录。") }
-            if request.scheme == "feynman-media" {
-                guard let mime = NoteVideo.mime(image.pathExtension) else { throw Failure("视频格式无效。") }
-                return (image, mime)
-            }
-            if image.pathExtension.lowercased() == "svg" { return (image,"image/svg+xml") }
-            guard let type = UTType(filenameExtension: image.pathExtension), type.conforms(to: .image),
-                  let source = CGImageSourceCreateWithURL(image as CFURL, nil),
-                  let identifier = CGImageSourceGetType(source) as String?,
-                  let mime = UTType(identifier)?.preferredMIMEType, mime != "image/svg+xml" else { throw Failure("图片格式无效。") }
-            return (image, mime)
+        shiftPassages(previous, by: delta)
+        if text.hasMarkedText() { note.autosave?.cancel() }
+    }
+    func textDidChange(_ notification: Notification) {
+        guard !applying, let note = draft, note.id == editID else { return }
+        dismissImageReference()
+        note.caret = min(storage.length, text.selectedRange().location)
+        if text.hasMarkedText() { note.autosave?.cancel(); return }
+        model.scheduleNoteSave(note)
+        finishChange()
+    }
+    func finishChange() {
+        guard let changed = pendingEdit, !applying else { return }
+        pendingEdit = nil
+        if changingBlock, let block = blocks.first(where: { $0.kind == .table && $0.range.location == changed.location }),
+           let table = block.view as? NativeTableView, changed.length > 0,
+           NSMaxRange(changed) <= storage.length, source.substring(with:changed) == table.markdown {
+            // Let the cell editor keep its selection, composition and column widths.
+            // Replacing a table must not parse every paragraph or re-decode images.
+            applying = true
+            defer { applying = false }
+            pendingStructural = false
+            activeLine = nil
+            block.range = changed
+            block.raw = table.markdown
+            storage.beginEditing()
+            restyle(source.paragraphRange(for:changed))
+            reserve(block, force:true)
+            storage.endEditing()
+            if !marks.isEmpty { refreshPassages() }
+            scheduleBlockLayout(visibleOnly: true)
+            return
         }
-        func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-            do {
-                guard let request = task.request.url else { throw Failure("图片路径无效。") }
-                let (image, mime) = try localMedia(request)
-                if request.scheme == "feynman-media" {
-                    let key = ObjectIdentifier(task)
-                    streams[key] = Task { @MainActor in
-                        defer { streams[key] = nil }
-                        do { try await serveVideo(task, url: image, mime: mime) }
-                        catch { if !Task.isCancelled { task.didFailWithError(error) } }
-                    }
-                    return
-                }
-                let bytes = try Data(contentsOf: image, options: .mappedIfSafe)
-                task.didReceive(URLResponse(url: request, mimeType: mime, expectedContentLength: bytes.count, textEncodingName: nil))
-                task.didReceive(bytes)
-                task.didFinish()
-            } catch { task.didFailWithError(error) }
+        let location = min(changed.location, storage.length)
+        let range = source.paragraphRange(for: NSRange(location: location, length: min(changed.length, storage.length - location)))
+        let row = source.substring(with: range)
+        let full = pendingStructural || row.contains("![") || row.hasPrefix("<") || row.hasPrefix("|") ||
+            row.hasPrefix("~~~") || row.hasPrefix("```") || row.hasPrefix("$$")
+        pendingStructural = false
+        applying = true
+        defer { applying = false }
+        activeLine = changingBlock ? nil : line(at: text.selectedRange().location)
+        if full {
+            styleDocument()
+            refreshPassages()
+        } else {
+            restyle(range)
+            if !blocks.isEmpty { scheduleBlockLayout(visibleOnly: true) }
         }
-        func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) { streams.removeValue(forKey: ObjectIdentifier(task))?.cancel() }
-        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            let page = rich ? "markdown" : "reader"
-            decisionHandler(action.request.url == Bundle.main.url(forResource: page, withExtension: "html") ? .allow : .cancel)
+        if let searchRange, NSMaxRange(searchRange) > storage.length { self.searchRange = nil }
+    }
+    func textView(_ textView: NSTextView, willChangeSelectionFromCharacterRange old: NSRange,
+                  toCharacterRange next: NSRange) -> NSRange {
+        guard !applying, !changingBlock, pendingEdit == nil, !text.hasMarkedText(),
+              next.location != NSNotFound, next.length > 0 else { return next }
+        var selection = next
+        for b in blocks where b.kind == .media && NSIntersectionRange(selection, b.range).length > 0 {
+            selection = NSUnionRange(selection, b.range)
         }
-
-        var pasteboard: NSPasteboard = .general
-        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
-                                   replyHandler: @escaping (Any?, String?) -> Void) {
-            if message.name == "attachmentLink" {
-                guard message.frameInfo.isMainFrame, let m = message.body as? [String: Any],
-                      let path = m["file"] as? String, path == data?.file, data?.editable == true, model.canEditNote(path),
-                      let href = m["href"] as? String, ["project:", "library:", "lakehouse:"].contains(where: href.hasPrefix)
-                else { replyHandler(nil, "无法在当前页面插入该文件。"); return }
-                do {
-                    let key = href.removingPercentEncoding ?? href
-                    let file = try model.assetURL(key)
-                    let local = try model.documentKey(for: file)
-                    if model.snapshot.indexedDocuments.contains(local) || model.snapshot.entry(at: local) != nil ||
-                        UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) == true {
-                        replyHandler(nil, nil)
-                    } else {
-                        replyHandler(try PageAttachment.insert(file, name: file.lastPathComponent, beside: model.documentURL(path),
-                                                               label: m["label"] as? String ?? ""), nil)
-                    }
-                } catch { replyHandler(nil, error.localizedDescription) }
-                return
-            }
-            if message.name == "attachmentImport" {
-                guard message.frameInfo.isMainFrame, let m = message.body as? [String: Any], let file = m["file"] as? String,
-                      file == data?.file, data?.editable == true, model.canEditNote(file) else { replyHandler(nil, "当前页面无法导入附件。"); return }
-                do { replyHandler(try receiveAttachment(m, note: model.documentURL(file)), nil) }
-                catch { replyHandler(nil, error.localizedDescription) }
-                return
-            }
-            if message.name == "imageImport" {
-                guard message.frameInfo.isMainFrame, let m = message.body as? [String: Any], let file = m["file"] as? String,
-                      file == data?.file, data?.editable == true, model.canEditNote(file),
-                      let name = m["name"] as? String, let encoded = m["data"] as? String, let bytes = Data(base64Encoded: encoded) else {
-                    replyHandler(nil, "无法导入图片。"); return
-                }
-                do {
-                    let path = try NotePaste.storeImageFile(bytes, name: name, note: model.documentURL(file), mime: m["mime"] as? String)
-                    replyHandler(["path":path, "markdown":NotePaste.imageMarkdown(name, path)], nil)
-                } catch { replyHandler(nil, error.localizedDescription) }
-                return
-            }
-            if message.name == "selectionClipboard" {
-                guard message.frameInfo.isMainFrame, let m = message.body as? [String: Any],
-                      let path = m["file"] as? String, data?.file == path, data?.editable == true,
-                      model.canEditNote(path), let expected = m["body"] as? String,
-                      expected == (model.inlineNote.flatMap { $0.path == path ? $0.text : nil } ?? data?.body) else {
-                    replyHandler(nil, "正文已更新，请重新选择。"); return
-                }
-                if m["action"] as? String == "cut", let text = m["text"] as? String {
-                    let item = NSPasteboardItem()
-                    guard item.setString(text, forType: .string), item.setString(text, forType: NotePaste.noteMarkdown) else {
-                        replyHandler(nil, "无法复制选中的正文。"); return
-                    }
-                    pasteboard.clearContents()
-                    if pasteboard.writeObjects([item]) { replyHandler(true,nil) }
-                    else { replyHandler(nil, "无法写入剪贴板。") }
-                } else if m["action"] as? String == "pasteMedia" {
-                    do { replyHandler(try NotePaste.originalMedia(from: pasteboard.pasteboardItems ?? [], beside: model.documentURL(path)), nil) }
-                    catch { replyHandler(nil, error.localizedDescription) }
-                } else if m["action"] as? String == "paste" {
-                    do { replyHandler(try NotePaste.markdown(from: pasteboard, beside: model.documentURL(path), htmlFallback: m["html"] as? String, plainFallback: m["plain"] as? String), nil) }
-                    catch { replyHandler(nil,error.localizedDescription) }
-                } else { replyHandler(nil, "无法读取选区操作。") }
-                return
-            }
-            guard message.frameInfo.isMainFrame,
-                  let m = message.body as? [String: Any], let note = model.inlineNote,
-                  data?.editable != false, model.canEditNote(note.path), note.path == data?.file, m["id"] as? String == note.id.uuidString else {
-                replyHandler(nil, "当前段落已结束编辑。"); return
-            }
-            if message.name == "linkCatalog" {
-                if m["scope"] as? String == "pages" {
-                    replyHandler(model.linkPages.map(\.fields), nil)
-                } else if let root = model.root, let project = model.project {
-                    let lakehouse = try? model.lakehouseRoot()
-                    let excluded = Set(model.snapshot.all.map(\.path) + model.snapshot.indexedDocuments)
-                    Task {
-                        let files = await Task.detached(priority: .userInitiated) {
-                            PageLink.files(workspace: root, project: project.url, lakehouse: lakehouse, excluding: excluded).map(\.fields)
-                        }.value
-                        replyHandler(files, nil)
-                    }
-                } else { replyHandler([], nil) }
-                return
-            }
-            if message.name == "tableCopy" {
-                guard let text = m["text"] as? String, let whole = m["whole"] as? Bool else {
-                    replyHandler(nil, "无法读取选中的表格。"); return
-                }
-                let item = NSPasteboardItem()
-                guard item.setString(text, forType: .string),
-                      item.setString(text, forType: whole ? NotePaste.tableMarkdown : NotePaste.tableCells) else {
-                    replyHandler(nil, "无法复制选中的表格。"); return
-                }
-                pasteboard.clearContents()
-                if pasteboard.writeObjects([item]) { replyHandler(true, nil) }
-                else { replyHandler(nil, "无法写入剪贴板。") }
-                return
-            }
-            if m["grid"] as? Bool == true, let cells = pasteboard.string(forType: NotePaste.tableCells) {
-                replyHandler(["cells": cells], nil); return
-            }
-            if m["mediaOriginals"] as? Bool == true {
-                do { replyHandler(try NotePaste.originalMedia(from: pasteboard.pasteboardItems ?? [], beside: note.url), nil) }
-                catch { replyHandler(nil, error.localizedDescription) }
-                return
-            }
-            do { replyHandler(try NotePaste.markdown(from: pasteboard, beside: note.url, selection: m["selection"] as? String ?? "", htmlFallback: m["html"] as? String, plainFallback: m["plain"] as? String), nil) }
-            catch { replyHandler(nil, error.localizedDescription) }
-        }
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.frameInfo.isMainFrame, let m = message.body as? [String:Any], let path = m["file"] as? String, data?.file == path else { return }
-            switch m["action"] as? String {
-            case "error": model.error = m["message"] as? String
-            case "rich":
-                guard data?.editable == true, let start = m["start"] as? Int else { return }
-                if model.inlineNote == nil, (try? model.text(path)).map({ Document($0).body }) != data?.body {
-                    model.refresh()
-                    return
-                }
-                if let expected = m["body"] as? String, expected != (model.inlineNote?.text ?? data?.body) { return }
-                model.beginInlineNote(path, offset: start, mode: .rich)
-                if let draft = model.inlineNote, draft.mode == .rich, draft.path == path {
-                    draft.selectionLength = m["length"] as? Int ?? 0
-                    draft.initialCommand = m["command"] as? String
-                    draft.initialInsertion = m["insertion"] as? String
-                    draft.viewportY = m["viewportY"] as? Double
-                }
-            case "didStartRich":
-                guard let draft = model.inlineNote, m["id"] as? String == draft.id.uuidString else { return }
-                draft.initialCommand = nil
-                draft.initialInsertion = nil
-            case "imageMenu", "previewImage":
-                if let web = message.webView { handleImageMessage(m, in: web) }
-            case "edit":
-                guard data?.editable != false, model.canEditNote(path), let offset = m["offset"] as? Int else { return }
-                if let note = model.inlineNote, note.path == path, note.mode != .title {
-                    message.webView?.callAsyncJavaScript("if (state?.editID === id && !activeBlock) openBlockAt(offset, y)",
-                        arguments: ["id": note.id.uuidString, "offset": offset, "y": m["y"] ?? NSNull()],
-                        in: nil, in: .page, completionHandler: nil)
-                    return
-                }
-                guard (try? model.text(path)).map({ Document($0).body }) == data?.body else { model.refresh(); return }
-                model.beginInlineNote(path, offset: offset, mode: .paragraph)
-            case "change", "endParagraph":
-                // Editing was authorized when the session opened. Revalidate
-                // on save, keeping filesystem lookups out of the input path.
-                guard data?.editable == true, let note = model.inlineNote, note.path == path,
-                      data?.editID == note.id, m["id"] as? String == note.id.uuidString else { return }
-                if let start = m["start"] as? Int, let length = m["length"] as? Int, let value = m["value"] as? String {
-                    guard note.replaceText(start: start, length: length, with: value) else { return }
-                    if m["composing"] as? Bool == true { note.autosave?.cancel() }
-                    else { model.scheduleNoteSave(note) }
-                }
-                if let caret = m["caret"] as? Int { note.caret = caret }
-                if m["action"] as? String == "endParagraph", note.mode == .paragraph || m["done"] as? Bool == true {
-                    model.finishInlineNote()
-                }
-            case "extract":
-                guard data?.extract == true, let raw = m["kind"] as? String, let k = Kind(rawValue: raw), k != .references,
-                      model.snapshot.kinds.contains(k), let a = m["anchor"] as? [String:Any], let bytes = try? JSONSerialization.data(withJSONObject: a), let anchor = try? JSONDecoder().decode(Anchor.self, from: bytes), anchor.report == path else { return }
-                let e = Entry(kind: k, title: String(anchor.quote.prefix(80)), origin: "报告划选")
-                model.dialog = .editor(Editor(entry: e, anchor: anchor))
-            case "show":
-                if let href = m["href"] as? String, Workspace.isMarkdown(URL(fileURLWithPath: String(href.prefix { $0 != "#" && $0 != "?" }))) {
-                    model.follow(href, from: path)
-                    return
-                }
-                if m["href"] is String,
-                   let ref = (m["ids"] as? [String] ?? []).compactMap({ model.snapshot.resolve($0) }).first(where: { $0.kind == .references }) {
-                    model.go(.entry(ref.id))
-                    return
-                }
-                if path.hasPrefix("reports/"), model.place == .doc(path),
-                   let values = m["anchors"] as? [[String:Any]], let bytes = try? JSONSerialization.data(withJSONObject: values),
-                   let anchors = try? JSONDecoder().decode([Anchor].self, from: bytes) {
-                    let current = Set(data?.marks.map(\.anchor) ?? [])
-                    let passage = anchors.filter { current.contains($0) }
-                    if !model.snapshot.questions(for: model.snapshot.owners(of: passage)).isEmpty {
-                        model.passage = passage
-                        model.focus = passage.first
-                        model.inspect = true
-                        return
-                    }
-                }
-                let items = (m["ids"] as? [String] ?? []).compactMap { model.snapshot.resolve($0) }
-                if items.count == 1, let item = items.first { model.go(.entry(item.id)) }
-                else if items.count > 1 {
-                    let menu = NSMenu()
-                    for entry in items {
-                        let option = menu.addItem(withTitle: entry.kind.label + " · " + entry.title, action: #selector(openItem(_:)), keyEquivalent: "")
-                        option.target = self
-                        option.representedObject = entry.id
-                    }
-                    menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
-                }
-            case "scroll": if let y = m["y"] as? Double { UserDefaults.standard.set(y, forKey: scrollKey(path)) }
-            case "link":
-                if let href = m["href"] as? String {
-                    if let key = MaterialLinks.key(href, from: path),
-                       let archived = model.snapshot.entry(at: path)?.archivedSources[key] { model.attempt { try model.openMaterial(archived) } }
-                    else { model.follow(href, from: path) }
-                }
-            default: break
-            }
+        return selection
+    }
+    func textViewDidChangeSelection(_ notification: Notification) {
+        guard !applying, !trackingMouse, !changingBlock, !text.hasMarkedText(),
+              let note = draft, note.id == editID, pendingEdit == nil else { return }
+        let selection = text.selectedRange()
+        note.caret = min(selection.location, storage.length)
+        setActiveLine(selection.length == 0 ? line(at: note.caret) : nil)
+    }
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        guard let href = (link as? URL)?.absoluteString ?? link as? String else { return false }
+        follow(href)
+        return true
+    }
+    func textDidEndEditing(_ notification: Notification) {
+        guard !applying, !changingBlock, draft?.mode == .paragraph else { return }
+        let id = editID
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let id, self.draft?.id == id, self.model.dialog == nil else { return }
+            if let next = self.window?.firstResponder as? NSView, next.isDescendant(of: self) { return }
+            self.setActiveLine(nil)
+            _ = self.model.finishInlineNote()
         }
     }
 }
@@ -429,6 +511,10 @@ extension Workspace {
                     let location = try documentKey(for: url)
                     if let entry = snapshot.entry(at: location) { go(.entry(entry.id), fragment: fragment) }
                     else { try openAsset(url, fragment: fragment) }
+                    return
+                }
+                if !isWeb, let url = try? assetURL(key), Self.isWebDocument(url), fm.fileExists(atPath:url.path) {
+                    try openAsset(url, fragment:fragment)
                     return
                 }
                 if let ref = snapshot.reference(for: key, from: path) { go(.entry(ref.id), fragment: fragment); return }

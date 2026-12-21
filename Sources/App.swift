@@ -1,7 +1,6 @@
 import SwiftUI
 import AppKit
 import Combine
-import WebKit
 
 // SimaQ's Tana Light paper and sidebar use neutral sRGB grays.
 let paper = Color(.sRGB, white: 244.0 / 255, opacity: 1)
@@ -201,13 +200,9 @@ struct MainView: View {
                     if !event.isARepeat, model.escapeSearch() { searchFocused = false }
                     return nil
                 }
-                if event.keyCode == 53, modifiers.isEmpty, let session = model.activeConsole,
-                   session.handlesEscape {
-                    if model.inlineNote != nil || window.firstResponder is NoteTextView || (window.firstResponder as? NSTextInputClient)?.hasMarkedText() == true { return event }
-                    if !event.isARepeat { model.escapeConsole(session) }
-                    return nil
-                }
                 guard modifiers == .command else { return event }
+                if event.charactersIgnoringModifiers == "f", let content = window.contentView,
+                   HTMLReportHost.focusSearch(in:content) { return nil }
                 let move: HistoryMove
                 switch event.charactersIgnoringModifiers {
                 case "[": move = .back
@@ -216,8 +211,6 @@ struct MainView: View {
                     guard event.specialKey == .leftArrow || event.specialKey == .rightArrow else { return event }
                     if model.inlineNote != nil { return event }
                     if let editor = window.firstResponder as? NSTextView, editor.isEditable { return event }
-                    if let view = window.firstResponder as? NSView, let console = model.activeConsole?.web,
-                       view === console || view.isDescendant(of: console) { return event }
                     move = event.specialKey == .leftArrow ? .first : .last
                 }
                 model.navigate(move)
