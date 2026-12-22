@@ -278,13 +278,13 @@ extension NativeMediaView {
                 model.attempt { try loaded.data.write(to:url,options:.atomic) }
             }
         }
-        func move(_ trash: Bool) {
+        func move() {
             guard let asset else { return }
             model.attempt {
                 let body: String
                 if let draft = self.model.inlineNote, draft.path == self.path { body = draft.text }
                 else { body = Document(try self.model.text(self.path) ?? "").body }
-                try self.moveOrTrashImage(asset,path:self.path,body:body,start:self.sourceRange.location,raw:self.raw,alt:title,trash:trash)
+                try self.moveImage(asset,path:self.path,body:body,start:self.sourceRange.location,raw:self.raw,alt:title)
             }
         }
         add("编辑源码",enabled:editable && onEditSource != nil) {
@@ -296,7 +296,7 @@ extension NativeMediaView {
             if local { NSWorkspace.shared.activateFileViewerSelecting([asset]) } else { NSWorkspace.shared.open(asset) }
         }
         add("复制图片文件到…",enabled:loaded != nil,saveCopy)
-        add("重命名或移动图片…",enabled:editable && managed) { move(false) }
+        add("重命名或移动图片…",enabled:editable && managed) { move() }
         add("上传图片…",enabled:local && loaded != nil) {
             guard let asset else { return }
             self.uploadImage(asset)
@@ -309,7 +309,7 @@ extension NativeMediaView {
                 }
             }
             add("恢复原始宽度",enabled:editable && source.width != nil) {
-                splice(self.source.withLayout(width:nil,alignment:self.source.alignment))
+                splice(self.source.withLayout(width:nil,alignment:self.source.layoutAlignment))
             }
         }
         let zoom = submenu("缩放预览")
@@ -325,26 +325,24 @@ extension NativeMediaView {
             add("Markdown",to:syntax,enabled:editable) { splice(NotePaste.imageMarkdown(title,src) + self.source.suffix) }
             add("HTML",to:syntax,enabled:editable) { splice("<img src=\""+htmlAttribute(src)+"\" alt=\""+htmlAttribute(title)+"\">" + self.source.suffix) }
         }
-        add("将图片文件移到废纸篓…",enabled:editable && managed) { move(true) }
+        add("删除图片",enabled:editable) { splice("") }
         menu.addItem(.separator())
-        add("剪切",enabled:editable) {
+        func copyImage(content:Bool = false, cut:Bool = false) {
             let item = NSPasteboardItem()
-            item.setString(self.raw, forType: .string)
-            item.setString(self.raw, forType: NotePaste.noteMarkdown)
-            pasteboard.clearContents()
-            if pasteboard.writeObjects([item]) { splice("") }
+            if content, let loaded = self.loaded {
+                if loaded.svg { item.setData(loaded.data,forType:NotePaste.svgType) }
+                if let preview = loaded.image.tiffRepresentation { item.setData(preview,forType:.tiff) }
+            } else {
+                item.setString(self.raw,forType:.string)
+            }
+            self.model.attempt {
+                try NoteImageClipboard.write(item,to:pasteboard,markdown:self.raw,images:[(self,0)])
+                if cut { splice("") }
+            }
         }
-        add("复制图片源码") { copyText(self.raw) }
-        add("复制图片内容",enabled:loaded != nil) {
-            guard let loaded = self.loaded else { return }
-            pasteboard.clearContents()
-            if loaded.svg {
-                let item = NSPasteboardItem()
-                item.setData(loaded.data, forType: NotePaste.svgType)
-                if let preview = loaded.image.tiffRepresentation { item.setData(preview, forType: .tiff) }
-                if !pasteboard.writeObjects([item]) { self.model.error = "无法复制图片。" }
-            } else if !pasteboard.writeObjects([loaded.image]) { self.model.error = "无法复制图片。" }
-        }
+        add("剪切",enabled:editable) { copyImage(cut:true) }
+        add("复制图片源码") { copyImage() }
+        add("复制图片内容",enabled:loaded != nil) { copyImage(content:true) }
         if let src { add("复制图片地址") { copyText(src) } }
         add("粘贴",enabled:editable) {
             self.model.attempt {
@@ -387,38 +385,26 @@ extension NativeMediaView {
         }
     }
 
-    private func moveOrTrashImage(_ source: URL, path: String, body: String, start: Int, raw: String, alt: String, trash: Bool) throws {
+    private func moveImage(_ source: URL, path: String, body: String, start: Int, raw: String, alt: String) throws {
         let directory = try model.documentURL(path).deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
-        var replacement = ""
-        var destination: URL?
-        if trash {
-            let confirm = NSAlert()
-            confirm.messageText = "将“" + source.lastPathComponent + "”移到废纸篓？"
-            confirm.informativeText = "同时移除正文中选中的图片引用。其他引用此文件的位置将无法显示图片。"
-            confirm.addButton(withTitle:"取消")
-            confirm.addButton(withTitle:"移到废纸篓")
-            guard confirm.runModal() == .alertSecondButtonReturn else { return }
-        } else {
-            let panel = NSSavePanel()
-            panel.title = "重命名或移动图片"
-            panel.message = "当前引用会随文件更新。其他引用此文件的位置需要单独更新。"
-            panel.directoryURL = source.deletingLastPathComponent()
-            panel.nameFieldStringValue = source.lastPathComponent
-            if let type = UTType(filenameExtension:source.pathExtension) { panel.allowedContentTypes = [type] }
-            guard panel.runModal() == .OK, let url = panel.url else { return }
-            let target = url.standardizedFileURL.resolvingSymlinksInPath()
-            guard source != target else { return }
-            let key = try model.documentKey(for:target)
-            guard !key.hasPrefix("lakehouse:"), !key.hasPrefix("library:") else { throw Failure("请选择项目内的位置。") }
-            var base = directory.pathComponents, tail = target.pathComponents
-            while base.first != nil && base.first == tail.first { base.removeFirst(); tail.removeFirst() }
-            let relative = (Array(repeating:"..",count:base.count)+tail).joined(separator:"/")
-            guard let encoded = relative.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn:"%?#"))) else {
-                throw Failure("无法生成图片相对路径。")
-            }
-            replacement = NotePaste.imageMarkdown(alt,encoded) + self.source.suffix
-            destination = target
+        let panel = NSSavePanel()
+        panel.title = "重命名或移动图片"
+        panel.message = "当前引用会随文件更新。其他页面仍在引用的图片和外部原件会保留。"
+        panel.directoryURL = source.deletingLastPathComponent()
+        panel.nameFieldStringValue = source.lastPathComponent
+        if let type = UTType(filenameExtension:source.pathExtension) { panel.allowedContentTypes = [type] }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let target = url.standardizedFileURL.resolvingSymlinksInPath()
+        guard source != target else { return }
+        let key = try model.documentKey(for:target)
+        guard !key.hasPrefix("lakehouse:"), !key.hasPrefix("library:") else { throw Failure("请选择项目内的位置。") }
+        var base = directory.pathComponents, tail = target.pathComponents
+        while base.first != nil && base.first == tail.first { base.removeFirst(); tail.removeFirst() }
+        let relative = (Array(repeating:"..",count:base.count)+tail).joined(separator:"/")
+        guard let encoded = relative.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn:"%?#"))) else {
+            throw Failure("无法生成图片相对路径。")
         }
+        let replacement = NotePaste.imageMarkdown(alt,encoded) + self.source.suffix
         let length = (raw as NSString).length
         guard start >= 0, start <= (body as NSString).length, length <= (body as NSString).length-start else {
             throw Failure("图片位置无效。")
@@ -432,16 +418,18 @@ extension NativeMediaView {
         if model.inlineNote == nil { model.beginInlineNote(path,offset:start,mode:.paragraph) }
         guard let draft = model.inlineNote, draft.path == path, draft.text == body,
               !draft.needsReview, draft.mode != .title else { throw Failure("无法更新图片引用。") }
-        if let destination { try fm.copyItem(at:source,to:destination) }
+        try fm.copyItem(at:source,to:target)
+        let previousImage = NoteImageFile(self,in:draft)
         let previousCaret = draft.caret
-        let edit = trash ? MarkdownSpacing.removal(of: range, in: body as NSString) : range
-        draft.text = (body as NSString).replacingCharacters(in:edit,with:replacement)
-        draft.caret = edit.location
+        draft.text = (body as NSString).replacingCharacters(in:range,with:replacement)
+        draft.caret = range.location
         guard model.finishInlineNote() else {
             draft.text = body
             draft.caret = previousCaret
             throw Failure("无法保存图片引用，已保留原文件。")
         }
-        try fm.trashItem(at:source,resultingItemURL:nil)
+        if let previousImage, let root = model.root {
+            model.noteImages.schedule([previousImage.url:previousImage],library:root,workspace:model)
+        }
     }
 }

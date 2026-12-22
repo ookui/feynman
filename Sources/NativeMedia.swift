@@ -8,10 +8,14 @@ import UniformTypeIdentifiers
 struct NativeMediaSource {
     let content: String
     let suffix: String
+    let suffixRange: NSRange
+    private let original: String
     let src: String?
+    let srcRange: NSRange?
     let title: String
     let width: CGFloat?
     let alignment: String?
+    let layoutAlignment: String?
     let isVideo: Bool
     let inlineSVG: Bool
 
@@ -34,6 +38,7 @@ struct NativeMediaSource {
             .replacingOccurrences(of:"&amp;",with:"&")
     }
     init(_ raw: String) {
+        original = raw
         let text = raw.trimmingCharacters(in:.whitespacesAndNewlines) as NSString
         let full = NSRange(location:0,length:text.length)
         func group(_ result: NSTextCheckingResult?, _ i: Int) -> String? {
@@ -44,6 +49,18 @@ struct NativeMediaSource {
         let main = NSRange(location:0,length:layout?.range.location ?? full.length)
         content = text.substring(with:main)
         suffix = text.substring(from:main.length)
+        let first = (raw as NSString).rangeOfCharacter(from:.whitespacesAndNewlines.inverted).location
+        let leading = first == NSNotFound ? 0 : first
+        suffixRange = NSRange(location:leading + main.length,
+                              length:full.length - main.length)
+        func address(_ match: NSTextCheckingResult?) -> NSRange? {
+            guard let match else { return nil }
+            for i in 2..<match.numberOfRanges {
+                let span = match.range(at:i)
+                if span.location != NSNotFound { return NSRange(location:leading + span.location,length:span.length) }
+            }
+            return nil
+        }
         let tag = content.prefix(6).lowercased()
         inlineSVG = tag.hasPrefix("<svg")
         isVideo = tag == "<video"
@@ -52,6 +69,7 @@ struct NativeMediaSource {
             let match = Self.svgTitle.firstMatch(in:text as String,range:main)
             title = Self.entities(group(match,1) ?? "SVG")
             src = nil
+            srcRange = nil
         } else if tag.hasPrefix("![") {
             let match = Self.markdown.firstMatch(in:text as String,range:main)
             func unescape(_ value: String) -> String {
@@ -59,21 +77,32 @@ struct NativeMediaSource {
             }
             title = unescape(group(match,1) ?? "")
             src = (group(match,2) ?? group(match,3)).map(unescape)
+            srcRange = address(match)
         } else {
+            var location: NSRange?
             for match in Self.attribute.matches(in:text as String,range:main) {
                 if let key = group(match,1)?.lowercased(), html[key] == nil,
-                   let value = group(match,2) ?? group(match,3) ?? group(match,4) { html[key] = Self.entities(value) }
+                   let value = group(match,2) ?? group(match,3) ?? group(match,4) {
+                    html[key] = Self.entities(value)
+                    if key == "src" { location = address(match) }
+                }
             }
             title = html["alt"] ?? ""
             src = html["src"]
+            srcRange = location
         }
         let widthValue = (group(layout,1) ?? html["width"]).flatMap(Int.init)
         width = widthValue.flatMap { 1...99999 ~= $0 ? CGFloat($0) : nil }
-        alignment = group(layout,2) ?? html["align"]
+        layoutAlignment = group(layout,2)
+        alignment = layoutAlignment ?? html["align"]?.lowercased()
     }
     func withLayout(width: CGFloat?, alignment: String?) -> String {
-        content + (width.map { "{width=\(Int(max(1,min(99999,$0.rounded()))))}" } ?? "")
-                + (alignment.map { "{align=\($0)}" } ?? "")
+        let layout = (width.map { "{width=\(Int(max(1,min(99999,$0.rounded()))))}" } ?? "")
+                   + (alignment.map { "{align=\($0)}" } ?? "")
+        return replacingSuffix(layout)
+    }
+    func replacingSuffix(_ layout: String) -> String {
+        (original as NSString).replacingCharacters(in:suffixRange,with:layout)
     }
 
     /// Only relative references may resolve to a local file. Check the final
@@ -196,14 +225,24 @@ final class NativeMediaImage {
 @MainActor final class NativeMediaView: NSView {
     let model: Workspace
     let path: String
-    let source: NativeMediaSource
-    let raw: String
+    private(set) var source: NativeMediaSource
+    private(set) var raw: String
     var sourceRange = NSRange(location:NSNotFound,length:0)
-    var isEditable = false
+    var layoutRange: NSRange {
+        NSRange(location:sourceRange.location + source.suffixRange.location,length:source.suffixRange.length)
+    }
+    var isEditable = false {
+        didSet {
+            guard isEditable != oldValue else { return }
+            if !isEditable { endResize() }
+            needsLayout = true
+        }
+    }
     var onHeightChange: (() -> Void)?
     var onChange: ((String) -> Void)?
     var onEditSource: (() -> Void)?
     private(set) var sourceURL: URL?
+    private(set) var originalFile: NoteImageFile.Identity?
     private(set) var loaded: NativeMediaImage?
     private let status = NSTextField(labelWithString:"正在载入…")
     private let picture = NSImageView()
@@ -214,8 +253,10 @@ final class NativeMediaImage {
     private var imagePreview: ReaderImagePanel?
     private var loading: Task<Void,Never>?
     private var animating: Task<Void,Never>?
-    private var drag: (x:CGFloat,width:CGFloat)?
-    private var resized: CGFloat?
+    private var drag: ResizeDrag?
+    private var edgeTracking: NSTrackingArea?
+    private var handles: MediaResizeHandles?
+    private var escapeMonitor: Any?
     private var natural = NSSize(width:320,height:48)
 
     init(raw: String, model: Workspace, path: String) {
@@ -235,12 +276,22 @@ final class NativeMediaImage {
         do {
             sourceURL = try source.resolve(in:model,path:path)
             if source.isVideo, let url = sourceURL { preparePlayer(url); return }
+            if let url = sourceURL, url.isFileURL {
+                try model.noteImages.retainImage(at:url)
+                originalFile = NoteImageFile.Identity(url)
+            }
             loading = Task { [weak self, source, sourceURL] in
                 do {
                     let loaded = try await NativeMediaImage.load(source,url:sourceURL)
                     guard !Task.isCancelled, let self else { return }
                     self.loaded = loaded
-                    self.picture.image = loaded.image
+                    // SVG-backed NSImages are lazy. Even showing the original
+                    // once would rasterize the entire scene on the main thread.
+                    if loaded.animated {
+                        self.picture.animates = false
+                        self.picture.wantsLayer = true
+                    } else { self.picture.image = loaded.image }
+                    self.needsLayout = true
                     self.status.isHidden = true
                     self.updateSize(loaded.image.size)
                     self.refreshAnimation()
@@ -299,24 +350,31 @@ final class NativeMediaImage {
         onHeightChange?()
     }
 
-    private func size(for width:CGFloat) -> NSSize {
-        let w = min(max(1,width),resized ?? source.width ?? natural.width)
+    private func size(for width:CGFloat, proposed:CGFloat? = nil) -> NSSize {
+        let w = min(max(1,width),proposed ?? source.width ?? natural.width)
         return NSSize(width:w,height:min(50000,max(1,ceil(w * natural.height / natural.width))))
     }
     func height(for width: CGFloat) -> CGFloat {
         max(24,size(for:width).height)
     }
-    override func layout() {
-        super.layout()
-        let display = size(for:bounds.width)
+    private func pictureRect(width: CGFloat? = nil) -> NSRect {
+        let display = size(for:bounds.width,proposed:width)
         let x: CGFloat
         switch source.alignment {
         case "right": x = bounds.width-display.width
         case "center": x = (bounds.width-display.width)/2
         default: x = 0
         }
-        let area = NSRect(origin:NSPoint(x:x,y:bounds.height-display.height),size:display)
+        return NSRect(origin:NSPoint(x:x,y:bounds.height-display.height),size:display)
+    }
+    override func layout() {
+        super.layout()
+        let area = pictureRect()
+        if drag != nil, area != picture.frame { endResize() }
+        let changed = picture.frame != area
         picture.frame = area
+        handles?.frame = area
+        if changed || (edgeTracking == nil) != grips.isEmpty { updateTrackingAreas() }
         playerView?.frame = area
         status.frame = NSRect(x:0,y:max(0,bounds.midY-10),width:bounds.width,height:20)
         window?.invalidateCursorRects(for:self)
@@ -324,28 +382,68 @@ final class NativeMediaImage {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil {
+            endResize()
+            hideHandles()
             playerView?.player?.pause()
             imagePreview?.close()
             imagePreview = nil
         }
         refreshAnimation()
     }
+    private var visibleAnimationSize: SVGFrameRenderer.Size? {
+        // AppKit may return the entire scroll viewport in local coordinates,
+        // even when that rectangle is completely outside the image.
+        guard let window, window.occlusionState.contains(.visible),
+              !isHiddenOrHasHiddenAncestor, picture.visibleRect.intersects(picture.bounds) else { return nil }
+        return SVGFrameRenderer.Size(points:picture.bounds.size,scale:window.backingScaleFactor)
+    }
     private func refreshAnimation() {
         animating?.cancel()
-        guard window != nil, let loaded, loaded.animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-        animating = Task { [weak self] in
+        guard let loaded, loaded.animated else { return }
+        guard window != nil else { picture.image = loaded.image; return }
+        picture.image = nil
+        animating = Task(priority:.utility) { [weak self] in
             var animator: NativeMediaSVG?
-            let start = ProcessInfo.processInfo.systemUptime
+            var stillSize: SVGFrameRenderer.Size?
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            let clock = ProcessInfo.processInfo
+            let start = clock.systemUptime
+            var lastVisible = start
             while !Task.isCancelled {
-                let visible = self?.window?.occlusionState.contains(.visible) == true && self?.visibleRect.isEmpty == false
-                if visible {
-                    if animator == nil { animator = try? await loaded.makeAnimation() }
-                    guard let animation = animator else { return }
-                    let time = ProcessInfo.processInfo.systemUptime - start
-                    guard let image = await animation.frame(at:time), !Task.isCancelled else { return }
-                    self?.picture.image = image
+                let now = clock.systemUptime
+                var delay = 0.15
+                if self?.drag != nil || self?.inLiveResize == true {
+                    lastVisible = now
+                } else if let size = self?.visibleAnimationSize {
+                    lastVisible = now
+                    if size != stillSize, now >= (self?.reader?.animationHoldUntil ?? 0) {
+                        if animator == nil { animator = try? await loaded.makeAnimation() }
+                        guard let animation = animator, !Task.isCancelled else { return }
+                        // One outstanding frame per image. Sample the clock again
+                        // after a pause instead of queuing missed frames.
+                        let frame = await animation.render(at:reduceMotion ? 0 : now-start,size:size)
+                        guard !Task.isCancelled else { return }
+                        if self?.visibleAnimationSize != size || self?.drag != nil || self?.inLiveResize == true {
+                            animator = nil
+                        } else {
+                            if let bitmap = frame.image {
+                                self?.picture.image = NSImage(cgImage:bitmap,size:loaded.image.size)
+                            }
+                            if frame.finished || reduceMotion {
+                                stillSize = size
+                                animator = nil
+                            }
+                            delay = max(0.016,1.0/15 - (clock.systemUptime-now))
+                        }
+                    }
+                } else if now - lastVisible > 0.8 {
+                    // Do not retain full-resolution surfaces for the entire note.
+                    animator = nil
+                    stillSize = nil
+                    if self?.picture.image != nil { self?.picture.image = nil }
+                    delay = 0.3
                 }
-                do { try await Task.sleep(for:.milliseconds(visible ? 66 : 350)) } catch { return }
+                do { try await Task.sleep(for:.seconds(delay)) } catch { return }
             }
         }
     }
@@ -358,16 +456,46 @@ final class NativeMediaImage {
         if source.isVideo { return super.menu(for:event) }
         return imageMenu()
     }
-    private var grip: NSRect {
+    private var grips: [NSRect] {
+        guard isEditable, loaded != nil else { return [] }
         let frame = picture.frame
-        let left = source.alignment == "right"
-        let handle = min(8, frame.width/4)
-        return NSRect(x:left ? frame.minX : frame.maxX-handle,y:frame.minY,width:handle,height:frame.height)
+        let width = frame.width >= 24 ? min(12, frame.width / 3) : frame.width / 4
+        let left = NSRect(x:frame.minX,y:frame.minY,width:width,height:frame.height)
+        let right = NSRect(x:frame.maxX-width,y:frame.minY,width:width,height:frame.height)
+        switch source.alignment {
+        case "right": return [left]
+        case "center": return [left,right]
+        default: return [right]
+        }
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if edgeTracking?.rect == picture.frame, !grips.isEmpty { return }
+        if let edgeTracking { removeTrackingArea(edgeTracking); self.edgeTracking = nil }
+        guard !grips.isEmpty, !picture.frame.isEmpty else { hideHandles(); return }
+        let area = NSTrackingArea(rect:picture.frame,options:[.mouseEnteredAndExited,.activeInKeyWindow],
+                                  owner:self,userInfo:nil)
+        edgeTracking = area
+        addTrackingArea(area)
+    }
+    override func mouseEntered(with event:NSEvent) {
+        guard event.trackingArea === edgeTracking, drag == nil, !grips.isEmpty else { return }
+        hideHandles()
+        let bars = MediaResizeHandles(frame:picture.frame)
+        bars.left = source.alignment == "right" || source.alignment == "center"
+        bars.right = source.alignment != "right"
+        addSubview(bars)
+        handles = bars
+    }
+    override func mouseExited(with event:NSEvent) { hideHandles() }
+    private func hideHandles() {
+        handles?.removeFromSuperview()
+        handles = nil
     }
     override func resetCursorRects() {
         super.resetCursorRects()
         if !source.isVideo { addCursorRect(referenceRect, cursor:.arrow) }
-        if isEditable && loaded != nil { addCursorRect(grip,cursor:.resizeLeftRight) }
+        for grip in grips { addCursorRect(grip,cursor:.resizeLeftRight) }
     }
     private var reader: NativeReaderView? { (superview as? NativeNoteText)?.owner }
     var referenceRect: NSRect { loaded == nil ? bounds : picture.frame }
@@ -378,10 +506,18 @@ final class NativeMediaImage {
         guard !source.isVideo, referenceRect.contains(point) else { return .ignore }
         if count == 2, loaded != nil { return .preview }
         guard count == 1 else { return .ignore }
-        return isEditable && loaded != nil && grip.contains(point) ? .resize : .reference
+        return grips.contains(where:{ $0.contains(point) }) ? .resize : .reference
+    }
+
+    private struct ResizeDrag {
+        let start: NSPoint
+        let width: CGFloat
+        let factor: CGFloat
+        var moved = false
+        var preview: MediaResizePreview?
     }
     override func mouseDown(with event:NSEvent) {
-        drag = nil
+        endResize()
         let point = convert(event.locationInWindow,from:nil)
         switch imageClick(count:event.clickCount,at:point) {
         case .ignore:
@@ -389,26 +525,67 @@ final class NativeMediaImage {
         case .reference: reader?.showImageReference(for:self, at:point)
         case .preview: preview(1)
         case .resize:
-            reader?.dismissImageReference()
-            drag = (point.x,picture.frame.width)
+            let sign: CGFloat = point.x < picture.frame.midX ? -1 : 1
+            drag = ResizeDrag(start:event.locationInWindow,width:picture.frame.width,
+                              factor:sign * (source.alignment == "center" ? 2 : 1))
+            escapeMonitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] key in
+                guard let self, key.keyCode == 53, key.window === self.window else { return key }
+                self.endResize()
+                return nil
+            }
         }
     }
+    private func resizeWidth(at point:NSPoint) -> CGFloat? {
+        guard let drag else { return nil }
+        let delta = point.x - drag.start.x
+        guard drag.moved || hypot(delta,point.y - drag.start.y) >= 2 else { return nil }
+        self.drag?.moved = true
+        return min(bounds.width,max(min(24,drag.width),(drag.width + drag.factor * delta).rounded()))
+    }
     override func mouseDragged(with event:NSEvent) {
+        guard let width = resizeWidth(at:event.locationInWindow), let drag,
+              let container = superview, let image = picture.image ?? loaded?.image else { return }
+        let frame = convert(pictureRect(width:width),to:container)
+        if let preview = drag.preview {
+            if preview.frame != frame { preview.frame = frame }
+        } else if width != drag.width {
+            // A sibling can grow below our reserved paragraph without clipping.
+            // Keep TextKit and the original vector view untouched until release.
+            let preview = MediaResizePreview(image:image,area:frame,available:bounds.width,scale:window?.backingScaleFactor ?? 1)
+            self.drag?.preview = preview
+            hideHandles()
+            picture.isHidden = true
+            container.addSubview(preview,positioned:.above,relativeTo:nil)
+        }
+        NSCursor.resizeLeftRight.set()
+    }
+    private func endResize() {
         guard let drag else { return }
-        let delta = convert(event.locationInWindow,from:nil).x - drag.x
-        let factor: CGFloat = source.alignment == "right" ? -1 : (source.alignment == "center" ? 2 : 1)
-        resized = min(bounds.width,max(24,drag.width+factor*delta))
-        needsLayout = true
-        onHeightChange?()
+        self.drag = nil
+        if let monitor = escapeMonitor { NSEvent.removeMonitor(monitor); escapeMonitor = nil }
+        drag.preview?.removeFromSuperview()
+        picture.isHidden = false
+        window?.invalidateCursorRects(for:self)
     }
     override func mouseUp(with event:NSEvent) {
-        defer { drag = nil }
         guard let drag, isEditable else { return }
-        guard let resized, abs(resized - drag.width) >= 0.5 else {
+        let width = resizeWidth(at:event.locationInWindow)
+        endResize()
+        guard let width else {
             reader?.showImageReference(for:self, at:convert(event.locationInWindow,from:nil))
             return
         }
-        onChange?(source.withLayout(width:resized,alignment:source.alignment))
+        guard abs(width - drag.width) >= 0.5 else { return }
+        onChange?(source.withLayout(width:width,alignment:source.layoutAlignment))
+    }
+
+    // A layout edit never changes the image bytes, URL or animation timeline.
+    func applyLayout(_ value: String, parsed: NativeMediaSource) {
+        endResize()
+        hideHandles()
+        raw = value
+        source = parsed
+        needsLayout = true
     }
     func preview(_ scale:CGFloat?) {
         guard let window, let loaded else { return }

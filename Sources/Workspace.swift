@@ -84,6 +84,7 @@ enum Dialog: Identifiable {
     @Published var snapshot = Snapshot()
     @Published var place: Place = .overview
     @Published var inlineNote: InlineNoteDraft?
+    let noteImages = NoteImageFiles()
     var readingPosition: (path: String, offset: Int)?
     @Published var dialog: Dialog?
     @Published var error: String?

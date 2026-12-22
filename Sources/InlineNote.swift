@@ -47,6 +47,7 @@ import AppKit
     var selectionLength = 0
     let mode: Mode
     var autosave: Task<Void, Never>?
+    var removedImages: [URL: NoteImageFile] = [:]
     var cloudCopies: [CloudCopy]
     @Published var diskVersion: String?
     @Published var status = ""
@@ -111,7 +112,11 @@ extension Workspace {
             let expected = reviewed ? note.diskVersion ?? note.original : note.original
             let document = Document(expected ?? "")
             if note.text == document.body, note.entry.map({ $0.title == note.title.clean }) ?? true,
-               !note.needsReview { return true }
+               !note.needsReview {
+                // Pasting and undoing before the first save can still leave a file.
+                recycleRemovedImages(in: note)
+                return true
+            }
             if let prior = note.entry {
                 guard !note.title.clean.isEmpty else { throw Failure("请填写标题。") }
                 var item = expected.map { Entry(kind: prior.kind, path: prior.path, raw: $0) } ?? prior
@@ -131,6 +136,7 @@ extension Workspace {
                 note.diskVersion = nil
             }
             if !note.status.isEmpty { note.status = "" }
+            recycleRemovedImages(in: note)
             if autosaving { scheduleNoteRefresh() } else { refresh() }
             return true
         } catch {

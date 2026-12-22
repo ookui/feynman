@@ -40,8 +40,8 @@ import AppKit
         let data = await animation.data(at:0.5)
         let result = String(decoding:data ?? Data(),as:UTF8.self)
         try check(result.contains("r=\"3.0\"") && result.contains("rotate(45.0 4.0 4.0)") && result.contains("translate(3.0 3.0)"),"动画插值错误 " + result)
-        let frame = await animation.frame(at:0.75)
-        try check(frame?.size == image.image.size,"动画画面未渲染")
+        let frame = await animation.render(at:0.75,size:SVGFrameRenderer.Size(points:image.image.size,scale:1)!)
+        try check(frame.image?.width == 80 && frame.image?.height == 40,"动画画面未渲染")
         let dangerous = #"<svg xmlns="http://www.w3.org/2000/svg" onclick="doIt()"><script>alert(1)</script><image href="file:///private/secret"/><use href="https://localhost/remote"/><circle fill="url(#gradient)"/></svg>"#
         let safe = String(decoding:try NativeMediaSVG.presentationData(Data(dangerous.utf8)),as:UTF8.self)
         try check(!safe.contains("script") && !safe.contains("onclick") && !safe.contains("file:") && !safe.contains("localhost") && safe.contains("url(#gradient)"),"外部资源清理错误")

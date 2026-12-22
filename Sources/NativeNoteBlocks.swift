@@ -83,6 +83,15 @@ extension NativeReaderView {
                   self.source.substring(with: block.range) == block.raw, self.ensureDraft() else { return }
             self.changingBlock = true
             defer { self.changingBlock = false }
+            if let media = block.view as? NativeMediaView, !value.isEmpty, !media.source.isVideo {
+                let next = NativeMediaSource(value)
+                if media.source.replacingSuffix(next.suffix).utf8.elementsEqual(value.utf8) {
+                    guard next.suffix != media.source.suffix else { return }
+                    self.setActiveLine(nil)
+                    self.replace(media.layoutRange, with: next.suffix)
+                    return
+                }
+            }
             let r = value.isEmpty ? MarkdownSpacing.removal(of: block.range, in: self.source) : block.range
             self.replace(r, with: value)
             if value.isEmpty { self.focusText(at: r.location) }

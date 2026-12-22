@@ -7,6 +7,9 @@ actor NativeMediaSVG {
     private let document: XMLDocument
     private let animations: [Animation]
     private var completed = false
+    private var renderer: SVGFrameRenderer?
+    private var lastSize: SVGFrameRenderer.Size?
+    private var previous: [String?] = []
 
     private static func xml(_ bytes: Data) throws -> XMLDocument {
         guard !bytes.isEmpty, bytes.range(of:Data("<!ENTITY".utf8)) == nil else { throw Failure("无效 SVG。") }
@@ -62,16 +65,47 @@ actor NativeMediaSVG {
         }
     }
 
+    private func advance(_ time:Double) -> Bool {
+        var running = false
+        let values = animations.map { animation -> String? in
+            let result = animation.sample(time)
+            if result.running { running = true }
+            return result.value
+        }
+        completed = !running
+        guard values != previous else { return false }
+        for (animation,value) in zip(animations,values) { animation.apply(value) }
+        previous = values
+        return true
+    }
+
+    #if FEYNMAN_TESTS
     func data(at time:Double) -> Data? {
         guard !animations.isEmpty, let root = document.rootElement() else { return nil }
-        var running = false
-        for animation in animations { if animation.apply(time) { running = true } }
-        completed = !running
+        _ = advance(time)
         return Data(root.xmlString(options:.nodeCompactEmptyElement).utf8)
     }
-    func frame(at time:Double) -> NSImage? {
-        guard !completed, let bytes = data(at:time) else { return nil }
-        return NSImage(data:bytes)
+    #endif
+
+    struct Frame {
+        let image: CGImage?
+        let finished: Bool
+    }
+
+    func render(at time: Double, size: SVGFrameRenderer.Size) -> Frame {
+        guard !Task.isCancelled, let root = document.rootElement() else {
+            return Frame(image:nil,finished:true)
+        }
+        let changed = advance(time)
+        guard changed || lastSize != size else { return Frame(image:nil,finished:completed) }
+        return autoreleasepool {
+            if renderer == nil {
+                renderer = SVGFrameRenderer(root:root,targets:animations.map(\.target))
+            }
+            guard let bitmap = renderer?.render(root,size:size) else { return Frame(image:nil,finished:true) }
+            lastSize = size
+            return Frame(image:bitmap,finished:completed)
+        }
     }
 
     private struct Animation {
@@ -133,7 +167,7 @@ actor NativeMediaSVG {
             else { keyTimes = values.indices.map { Double($0)/Double(values.count-1) } }
         }
 
-        func apply(_ time:Double) -> Bool {
+        func sample(_ time:Double) -> (running:Bool,value:String?) {
             let cycle = (time-delay)/duration
             let running = cycle < count
             let value:String?
@@ -148,15 +182,19 @@ actor NativeMediaSVG {
                     value = base + transform + "(" + intermediate + ")"
                 } else { value = intermediate }
             }
+            return (running,value)
+        }
+
+        func apply(_ value:String?) {
             if let value {
                 if let attr = target.attribute(forName:attribute) { attr.stringValue = value }
                 else { target.addAttribute(XMLNode.attribute(withName:attribute,stringValue:value) as! XMLNode) }
             } else { target.removeAttribute(forName:attribute) }
-            return running
         }
 
         private static let number = try! NSRegularExpression(pattern:#"[-+]?(?:\d*\.\d+|\d+\.?\d*)(?:[Ee][-+]?\d+)?"#)
         private static func interpolate(_ lhs:String,_ rhs:String,_ t:Double) -> String {
+            if lhs == rhs { return lhs }
             if lhs.hasPrefix("#"), rhs.hasPrefix("#"), lhs.count == 7, rhs.count == 7,
                let a = Int(lhs.dropFirst(),radix:16), let b = Int(rhs.dropFirst(),radix:16) {
                 return "#" + [16,8,0].map { shift in

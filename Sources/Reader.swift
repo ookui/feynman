@@ -76,6 +76,7 @@ private struct ReaderSurface: NSViewRepresentable {
     var activeLine: NSRange?
     var editID: UUID?
     var pendingEdit: NSRange?
+    private var pendingMediaLayout: (block: NativeNoteBlock, suffix: NSRange)?
     var pendingStructural = false
     var blocks: [NativeNoteBlock] = []
     weak var focusedTable: NativeTableView?
@@ -88,6 +89,7 @@ private struct ReaderSurface: NSViewRepresentable {
     var lastHit: SearchOccurrence?
     var searchRange: NSRange?
     var persistentScroll = false
+    private(set) var animationHoldUntil: TimeInterval = 0
     var scrollSave: Task<Void,Never>?
     var delayedLayout = false
     var needsBlockSizing = false
@@ -165,6 +167,7 @@ private struct ReaderSurface: NSViewRepresentable {
         UserDefaults.standard.set(max(0, contentView.bounds.minY), forKey: preferencesKey)
     }
     @objc func scrolled() {
+        animationHoldUntil = ProcessInfo.processInfo.systemUptime + 0.12
         if !applying, !trackingMouse { text.refreshLinkHover() }
         if !applying, deferredBlocks != nil { scheduleBlockLayout(visibleOnly: true) }
         guard !applying, persistentScroll, primary else { return }
@@ -235,6 +238,7 @@ private struct ReaderSurface: NSViewRepresentable {
             activeLine = nil
             storage.setAttributedString(NSAttributedString(string: value))
             pendingEdit = nil
+            pendingMediaLayout = nil
             pendingStructural = false
             styleDocument()
             text.setSelectedRange(NSRange(location: min(storage.length, note?.caret ?? 0), length: 0))
@@ -385,6 +389,7 @@ private struct ReaderSurface: NSViewRepresentable {
     func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
                      range editedRange: NSRange, changeInLength delta: Int) {
         guard !applying, editedMask.contains(.editedCharacters), let note = draft, editID == note.id else { return }
+        animationHoldUntil = ProcessInfo.processInfo.systemUptime + 0.15
         let oldLength = editedRange.length - delta
         let replacement = source.substring(with: editedRange)
         if !note.replaceText(start: editedRange.location, length: oldLength, with: replacement) {
@@ -392,9 +397,24 @@ private struct ReaderSurface: NSViewRepresentable {
         }
         let previous = NSRange(location: editedRange.location, length: max(0, oldLength))
         pendingEdit = editedRange
+        pendingMediaLayout = nil
         pendingStructural = pendingStructural || replacement.contains("\n") || replacement.contains("|") ||
             replacement.contains("~~~") || replacement.contains("![") || replacement.contains("<")
         for block in blocks {
+            if previous.length > 0, previous.location <= block.range.location,
+               NSMaxRange(previous) >= NSMaxRange(block.range),
+               let media = block.view as? NativeMediaView, let file = NoteImageFile(media, in:note) {
+                note.removedImages[file.url] = file
+            }
+            // TextKit can include trailing whitespace and the paragraph break
+            // in a redo notification. Only the suffix length changes by delta.
+            if (changingBlock || edits.isUndoing || edits.isRedoing),
+               let media = block.view as? NativeMediaView,
+               previous.location == media.layoutRange.location, previous.length >= media.layoutRange.length,
+               NSMaxRange(previous) <= NSMaxRange(block.range) + 1, media.layoutRange.length + delta >= 0 {
+                pendingMediaLayout = (block, NSRange(location:previous.location,length:media.layoutRange.length+delta))
+                pendingStructural = true
+            }
             if NSMaxRange(previous) <= block.range.location {
                 block.range.location += delta
             } else if previous.location < NSMaxRange(block.range) {
@@ -416,6 +436,32 @@ private struct ReaderSurface: NSViewRepresentable {
     func finishChange() {
         guard let changed = pendingEdit, !applying else { return }
         pendingEdit = nil
+        // Resizing replaces only the Markdown suffix. Keep the mounted image
+        // and its animation, including when undo removes the very first suffix.
+        let mediaBlock = pendingMediaLayout
+        pendingMediaLayout = nil
+        if let (block, layout) = mediaBlock, let media = block.view as? NativeMediaView,
+           NSMaxRange(layout) <= storage.length {
+            let suffix = source.substring(with:layout)
+            let raw = media.source.replacingSuffix(suffix)
+            let parsed = NativeMediaSource(raw)
+            let range = NSRange(location:block.range.location,length:raw.utf16.count)
+            if parsed.suffix == suffix, parsed.content == media.source.content,
+               NSMaxRange(range) <= storage.length, source.substring(with:range).utf8.elementsEqual(raw.utf8),
+               NSMaxRange(range) == storage.length || source.character(at:NSMaxRange(range)) == 10 {
+                applying = true
+                defer { applying = false }
+                pendingStructural = false
+                block.raw = raw
+                block.range = range
+                media.applyLayout(raw, parsed:parsed)
+                storage.beginEditing()
+                reserve(block, force:true)
+                storage.endEditing()
+                scheduleBlockLayout(visibleOnly:true)
+                return
+            }
+        }
         if changingBlock, let block = blocks.first(where: { $0.kind == .table && $0.range.location == changed.location }),
            let table = block.view as? NativeTableView, changed.length > 0,
            NSMaxRange(changed) <= storage.length, source.substring(with:changed) == table.markdown {

@@ -32,7 +32,7 @@ enum NativeSelection {
     private static let quotePrefix = try! NSRegularExpression(pattern: #"^ {0,3}(?:>[ \t]?)+"#)
 
     static func edit(_ storage: NSAttributedString, range: NSRange, replacing: String)
-      -> (range: NSRange, value: String, caret: Int, clipboard: String)? {
+      -> (range: NSRange, value: String, caret: Int, clipboard: String, clipboardPrefix: Int)? {
         guard range.location >= 0, range.location < storage.length, range.length > 0,
               range.length <= storage.length-range.location else { return nil }
         let source = (storage as? NSMutableAttributedString)?.mutableString ?? storage.string as NSString
@@ -136,6 +136,7 @@ enum NativeSelection {
         let adjusted = NSRange(location: lo, length: hi-lo)
         let clipboard = prefix + pasteLeft + source.substring(with: adjusted) + pasteRight
         let value = close + replacing + reopen
-        return (adjusted, value, lo + close.utf16.count + replacing.utf16.count, clipboard)
+        return (adjusted, value, lo + close.utf16.count + replacing.utf16.count, clipboard,
+                prefix.utf16.count + pasteLeft.utf16.count)
     }
 }

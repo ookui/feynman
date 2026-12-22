@@ -15,9 +15,9 @@ class NoteTextView: NSTextView {
             let text = string as NSString
             let range = selectedRange()
             let selection = text.substring(with: range)
-            if let markdown = try NotePaste.markdown(from: board, beside: noteURL, selection: selection) {
-                let inCode = range.location < text.length &&
-                    textStorage?.attribute(NativeMarkdown.codeKey, at: range.location, effectiveRange: nil) != nil
+            let inCode = range.location < text.length &&
+                textStorage?.attribute(NativeMarkdown.codeKey, at: range.location, effectiveRange: nil) != nil
+            if let markdown = try NotePaste.markdown(from: board, beside: noteURL, selection: selection, inCode: inCode) {
                 let attachments = board.availableType(from: [.fileURL, .png, .tiff, .html, NotePaste.svgType, NotePaste.noteMarkdown]) != nil
                 let value = inCode ? markdown : NotePaste.insertion(markdown, in: text, replacing: range, media: attachments)
                 insertText(value, replacementRange: range)
@@ -47,9 +47,11 @@ enum NotePaste {
             if isTableBlock(block) { return 2 }
             guard media, let block else { return 0 }
             let lines = block.split(separator: "\n", omittingEmptySubsequences: false)
-            guard let line = first ? lines.first : lines.last,
+            guard let edge = first ? lines.first : lines.last else { return 0 }
+            let line = edge.trimmingCharacters(in:.whitespaces)
+            guard
                   line.hasPrefix("![") || line.hasPrefix("<img ") || line.hasPrefix("<video "),
-                  NativeMediaSource(String(line)).src != nil else { return 0 }
+                  NativeMediaSource(line).src != nil else { return 0 }
             // Existing single line breaks already isolate a figure. Leave
             // them untouched, including when replacing the figure in place.
             let index = first ? range.location - 1 : NSMaxRange(range)
@@ -88,7 +90,7 @@ enum NotePaste {
         return images.isEmpty ? nil : images.joined(separator: images.contains { $0.hasPrefix("<video ") } ? "\n\n" : "\n")
     }
 
-    private struct WebImage {
+    struct WebImage {
         let data: Data
         let mime: String
 
@@ -144,8 +146,14 @@ enum NotePaste {
         return nil
     }
 
-    static func markdown(from board: NSPasteboard, beside note: URL, selection: String = "", htmlFallback: String? = nil, plainFallback: String? = nil) throws -> String? {
-        if let text = board.string(forType: noteMarkdown) { return text }
+    static func markdown(from board: NSPasteboard, beside note: URL, selection: String = "", htmlFallback: String? = nil,
+                         plainFallback: String? = nil, inCode: Bool = false) throws -> String? {
+        if let text = board.string(forType: noteMarkdown) {
+            if !inCode, let data = board.data(forType: NoteImageClipboard.type) {
+                return try NoteImageClipboard.paste(data, markdown:text, beside:note)
+            }
+            return text
+        }
         if let table = board.string(forType: tableMarkdown) { return table }
         if let images = try originalMedia(from: board.pasteboardItems ?? [], beside: note) { return images }
         if let archived = try webArchiveMarkdown(board, note: note) { return archived }
@@ -504,7 +512,7 @@ enum NotePaste {
         imageMarkdown(name, try storeImageFile(data, name: name, note: note, mime: mime))
     }
 
-    static func storeImageFile(_ data: Data, name: String, note: URL, mime: String? = nil) throws -> String {
+    static func storeImageFile(_ data: Data, name: String, note: URL, mime: String? = nil, preserveOriginal: Bool = false) throws -> String {
         let folder = try Files.child(note.deletingLastPathComponent(), "assets")
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         if (name as NSString).pathExtension.lowercased() == "svg" || mime?.lowercased() == "image/svg+xml" {
@@ -520,7 +528,10 @@ enum NotePaste {
         }
         let bytes: Data
         let ext: String
-        if [.png, .jpeg, .gif, .webP].contains(type) {
+        if preserveOriginal, type.conforms(to:.image), let original = type.preferredFilenameExtension {
+            bytes = data
+            ext = original
+        } else if [.png, .jpeg, .gif, .webP].contains(type) {
             bytes = data
             ext = type.preferredFilenameExtension ?? "png"
         } else {

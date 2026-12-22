@@ -235,20 +235,31 @@ import AppKit
         if !pasteMarkdown(from:.general) { NSSound.beep() }
     }
     override func copy(_ sender: Any?) {
-        guard let owner, selectedRange().length > 0 else { super.copy(sender); return }
+        guard owner != nil, selectedRange().length > 0 else { super.copy(sender); return }
+        _ = copySelection(to:.general)
+    }
+    func copySelection(to board:NSPasteboard) -> Bool {
+        guard let owner, selectedRange().length > 0 else { return false }
         let range = selectedRange()
-        let raw = NativeSelection.edit(owner.storage,range:range,replacing:"")?.clipboard ?? owner.source.substring(with:range)
+        let edit = NativeSelection.edit(owner.storage,range:range,replacing:"")
+        let selected = edit?.range ?? range
+        let raw = edit?.clipboard ?? owner.source.substring(with:range)
         let plain = NativeMarkdown.projection(owner.storage,range:range).text
         let item = NSPasteboardItem()
-        let containsImage = owner.blocks.contains { $0.kind == .media && NSIntersectionRange($0.range, range).length > 0 }
-        item.setString(plain.isEmpty ? (containsImage ? "图片" : raw) : plain,forType:.string)
-        item.setString(raw,forType:NotePaste.noteMarkdown)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.writeObjects([item])
+        let images = owner.blocks.compactMap { block -> (NativeMediaView,Int)? in
+            guard let media = block.view as? NativeMediaView, !media.source.isVideo,
+                  NSIntersectionRange(block.range,selected) == block.range else { return nil }
+            return (media, block.range.location - selected.location + (edit?.clipboardPrefix ?? 0))
+        }
+        item.setString(plain.isEmpty ? (images.isEmpty ? raw : "图片") : plain,forType:.string)
+        do {
+            try NoteImageClipboard.write(item,to:board,markdown:raw,images:images)
+            return true
+        } catch { owner.model.error = error.localizedDescription; return false }
     }
     override func cut(_ sender: Any?) {
         guard let owner, selectedRange().length > 0, owner.ensureDraft() else { return }
-        copy(sender)
+        guard copySelection(to:.general) else { return }
         if !replaceSelection("") { owner.replace(selectedRange(),with:"") }
     }
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {

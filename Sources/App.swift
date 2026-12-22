@@ -29,7 +29,13 @@ struct Primary: ButtonStyle {
     weak var workspace: Workspace?
     func applicationWillTerminate(_ notification: Notification) { workspace?.aiRun?.cancel() }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        workspace?.finishInlineNote() == false ? .terminateCancel : .terminateNow
+        guard workspace?.finishInlineNote() != false else { return .terminateCancel }
+        guard let cleanup = workspace?.noteImages.cleanup else { return .terminateNow }
+        Task {
+            await cleanup.value
+            sender.reply(toApplicationShouldTerminate:true)
+        }
+        return .terminateLater
     }
 }
 
