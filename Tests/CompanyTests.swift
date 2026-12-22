@@ -201,12 +201,9 @@ import AppKit
         // A batch run with a stand-in Claude CLI writes files in the company folder and reports them.
         try await verifyRun(m, company: company, root: root)
 
-        // The topic side sees only a summary.
-        let summary = CompanySummary.load(company)
-        try check(summary.latest?.conclusion == "海外增长已被充分定价" && summary.cruxes.map(\.id) == ["crux-overseas"], "专题实体页的个股摘要")
         m.open(topic, at: .entry(entity.id))
         try check(m.stock(for: entity)?.id == company.id && m.companyAccent(for: m.place) == nil, "专题实体关联个股")
-        print("PASS 页面分类、批量运行、候选问题采纳与删除记录、用户字段、子问题、行业依据复核、提交到专题、快照与排雷容错、排雷升级、时间线、情景估值、判断草稿与发布、终端提示词、专题摘要")
+        print("PASS 页面分类、批量运行、候选问题采纳与删除记录、用户字段、子问题、行业依据复核、提交到专题、快照与排雷容错、排雷升级、时间线、情景估值、判断草稿与发布、终端提示词、专题关联")
     }
     @MainActor static func verifyRun(_ m: Workspace, company: ProjectAt, root: URL) async throws {
         let bin = root.appendingPathComponent("bin")

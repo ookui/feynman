@@ -202,22 +202,22 @@ struct ReferenceFilePage: View {
                 PageActions {
                     let citing = (m.snapshot.citations[entry.id] ?? []).subtracting([entry.path]).sorted()
                     if !citing.isEmpty {
-                        Menu("引用页面（\(citing.count)）") {
+                        Menu {
                             ForEach(citing, id: \.self) { path in
                                 Button(citingTitle(path)) { openCitation(path) }
                             }
-                        }.fixedSize()
+                        } label: { HeadingMenuLabel("引用页面（\(citing.count)）") }.fixedSize()
                     }
                     if sources.count > 1 {
-                        Menu("选择来源") {
+                        Menu {
                             ForEach(sources, id: \.self) { item in Button(materialLabel(item)) { m.searchLanding = nil; selection = item } }
-                        }.fixedSize()
+                        } label: { HeadingMenuLabel("选择来源") }.fixedSize()
                     }
                     Button("关联…") { m.dialog = .relate(entry) }
                     if m.project?.info.stock == nil {
                         Button("引用到 Memo") { m.editDoc("memo.md", append: "[" + entry.title + "](feynman:" + entry.id + ")") }
                     }
-                    Menu("更多") {
+                    Menu {
                         Button(entry.core ? "取消核心标记" : "标为核心条目") { m.toggleCore(entry) }
                         if m.project?.info.stock == nil { ReportLinksMenu(m: m, entry: entry) }
                         if let file { Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([file]) } }
@@ -231,7 +231,7 @@ struct ReferenceFilePage: View {
                         }
                         Button("合并到其他条目…") { m.dialog = .merge(entry) }
                         Button("删除…", role: .destructive) { m.dialog = .remove(entry) }
-                    }.fixedSize()
+                    } label: { HeadingMenuLabel("更多") }.fixedSize()
                 }
             }
             Divider()

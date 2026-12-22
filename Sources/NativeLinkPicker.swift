@@ -44,6 +44,13 @@ extension PageLink {
         return links
     }
 
+    /// Files arrive while the user may already be aiming at a row. Keep every
+    /// visible row in place and add later matches below them.
+    static func settled(_ shown: [PageLink], adding found: [PageLink]) -> [PageLink] {
+        let known = Set(shown.map(\.href))
+        return shown + found.filter { !known.contains($0.href) }.prefix(max(0, 60 - shown.count))
+    }
+
     func markdown(label: String) -> String {
         let title = label.isEmpty ? (self.title.isEmpty ? href : self.title) : label
         let escaped = title.replacingOccurrences(of: #"([\\\[\]])"#, with: #"\\$1"#, options: .regularExpression)
@@ -104,13 +111,15 @@ extension NativeReaderView {
 
 /// The page list is available immediately. Enumerating workspace files is both
 /// cancellable and independent of the main thread, even on a large synced volume.
-@MainActor private final class NativeLinkPicker: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
+@MainActor final class NativeLinkPicker: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private let alert = NSAlert()
     private let field = NSTextField()
     private let list = NSTableView()
     private let status = NSTextField(labelWithString: "")
     private var catalog: [PageLink]
-    private var matches: [PageLink] = []
+    private(set) var matches: [PageLink] = []
+    /// Fixed at the click. Results that arrive while the sheet closes cannot replace it.
+    private(set) var choice: PageLink?
     private var loading: Task<[PageLink], Never>?
     private var filtering: Task<[PageLink], Never>?
 
@@ -136,6 +145,7 @@ extension NativeReaderView {
         list.delegate = self
         list.target = self
         list.action = #selector(clickRow)
+        list.allowsEmptySelection = false
         list.setAccessibilityLabel("链接搜索结果")
         scroll.documentView = list
         status.frame = NSRect(x: 0, y: 2, width: 450, height: 18)
@@ -150,7 +160,7 @@ extension NativeReaderView {
         alert.beginSheetModal(for: parent) { [self] response in
             loading?.cancel()
             filtering?.cancel()
-            completion(response == .alertFirstButtonReturn ? selected : nil)
+            completion(response == .alertFirstButtonReturn ? choice ?? selected : nil)
         }
         alert.window.makeFirstResponder(field)
         let files = Task.detached(priority: .userInitiated) {
@@ -184,14 +194,24 @@ extension NativeReaderView {
         Task { [weak self] in
             let results = await task.value
             guard let self, !task.isCancelled else { return }
-            let previous = keepSelection ? self.selected?.href : nil
-            self.matches = results
-            self.list.reloadData()
-            if !results.isEmpty { self.select(results.firstIndex { $0.href == previous } ?? 0) }
-            self.alert.buttons[0].isEnabled = !results.isEmpty
-            self.status.stringValue = self.loading != nil ? "正在读取文件…" :
-                results.isEmpty ? "没有匹配的页面或文件" : results.count >= 60 ? "可继续输入缩小范围" : "↑ ↓ 选择，回车插入"
+            self.show(results, keepingRows: keepSelection)
         }
+    }
+
+    func show(_ results: [PageLink], keepingRows: Bool) {
+        guard choice == nil else { return }
+        let shown = keepingRows ? matches : []
+        matches = PageLink.settled(shown, adding: results)
+        if shown.isEmpty {
+            list.reloadData()
+            if !matches.isEmpty { select(0) }
+        } else if matches.count > shown.count {
+            // The highlighted row and scroll position both stay where they are.
+            list.noteNumberOfRowsChanged()
+        }
+        alert.buttons.first?.isEnabled = !matches.isEmpty
+        status.stringValue = loading != nil ? "正在读取文件…" :
+            matches.isEmpty ? "没有匹配的页面或文件" : matches.count >= 60 ? "可继续输入缩小范围" : "↑ ↓ 选择，回车插入"
     }
 
     private func select(_ row: Int) {
@@ -199,9 +219,31 @@ extension NativeReaderView {
         list.scrollRowToVisible(row)
     }
 
+    /// Use the row under the pointer. The highlighted row can differ if the list was refreshed during the click.
+    @discardableResult func choose(row: Int) -> Bool {
+        guard choice == nil, matches.indices.contains(row) else { return false }
+        choice = matches[row]
+        return true
+    }
+
     @objc private func clickRow() {
-        guard list.clickedRow >= 0, selected != nil else { return }
+        guard choose(row: list.clickedRow) else { return }
+        absorbSecondClick()
         alert.buttons[0].performClick(nil)
+    }
+
+    /// One click inserts and closes the sheet. The second half of a habitual
+    /// double-click would otherwise land on the note and could open a link there.
+    private func absorbSecondClick() {
+        let origin = NSEvent.mouseLocation
+        let deadline = ProcessInfo.processInfo.systemUptime + NSEvent.doubleClickInterval
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { event in
+            let point = NSEvent.mouseLocation
+            return event.timestamp < deadline && hypot(point.x - origin.x, point.y - origin.y) < 8 ? nil : event
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval + 0.2) {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
     }
 
     func controlTextDidChange(_ obj: Notification) { refresh() }

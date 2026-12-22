@@ -45,6 +45,21 @@ import AppKit
               PageLink.results(for: "files/报告.pdf", in: catalog).first?.href == "files/报告.pdf",
               PageLink.results(for: "www.example.com", in: catalog).first?.href == "https://www.example.com/"
         else { throw Failure("页面与文件搜索排序、去重或手工地址错误") }
+        // Late file results used to reorder the rows between aiming and clicking.
+        let pages = [PageLink(title: "Tempus 数据", href: "feynman:a", detail: "Entities"),
+                     PageLink(title: "关于 Tempus", href: "feynman:b", detail: "Inquiries")]
+        let late = PageLink(title: "Tempus", href: "library:Tempus.md", detail: "Tempus.md")
+        let ranked = PageLink.results(for: "Tempus", in: pages + [late])
+        let picker = NativeLinkPicker(pages: pages)
+        picker.show(pages, keepingRows: false)
+        picker.show(ranked, keepingRows: true)
+        guard ranked.first == late, picker.matches == pages + [late] else { throw Failure("文件载入后已显示的链接移位") }
+        guard !picker.choose(row: 3), !picker.choose(row: -1), picker.choose(row: 1), picker.choice == pages[1] else {
+            throw Failure("点击行与所选链接不一致")
+        }
+        picker.show(ranked, keepingRows: false)
+        guard picker.choice == pages[1], !picker.choose(row: 0), picker.choice == pages[1] else { throw Failure("点击后链接被替换") }
+        guard PageLink.settled(Array(repeating: late, count: 60), adding: pages).count == 60 else { throw Failure("链接结果超出上限") }
         let rendered = NSTextStorage(string: link.markdown(label: ""))
         NativeMarkdown.style(rendered, range: NSRange(location: 0, length: rendered.length), active: nil, path: path)
         guard rendered.attribute(.link, at: 1, effectiveRange: nil) as? String == link.href,

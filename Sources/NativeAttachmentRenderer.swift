@@ -245,7 +245,7 @@ final class NativeAttachmentRenderer {
 
     private func image(_ e: XMLElement) -> NSImage? {
         guard let src = e.attr("src") ?? e.attr("data-src") else { return nil }
-        let bytes: Data
+        var bytes: Data
         if src.lowercased().hasPrefix("data:image/"), let comma = src.firstIndex(of: ",") {
             let payload = src[src.index(after: comma)...]
             if src[..<comma].lowercased().contains(";base64") {
@@ -261,6 +261,7 @@ final class NativeAttachmentRenderer {
             let svg = String(decoding: bytes, as: UTF8.self)
             if svg.range(of: #"(?i)<(?:script|foreignObject|!entity)\b|(?:href\s*=\s*['"]|url\(\s*['"]?)(?:https?:|file:|//)"#,
                          options: .regularExpression) != nil { return nil }
+            if let prepared = try? NativeMediaSVG.presentationData(bytes) { bytes = prepared }
         }
         guard let image = NSImage(data: bytes), image.size.width > 0, image.size.height > 0 else { return nil }
         if let width = Double(e.attr("width") ?? ""), width.isFinite, width > 0, width < 65536 {

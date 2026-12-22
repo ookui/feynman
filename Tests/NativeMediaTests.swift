@@ -45,6 +45,30 @@ import AppKit
         let dangerous = #"<svg xmlns="http://www.w3.org/2000/svg" onclick="doIt()"><script>alert(1)</script><image href="file:///private/secret"/><use href="https://localhost/remote"/><circle fill="url(#gradient)"/></svg>"#
         let safe = String(decoding:try NativeMediaSVG.presentationData(Data(dangerous.utf8)),as:UTF8.self)
         try check(!safe.contains("script") && !safe.contains("onclick") && !safe.contains("file:") && !safe.contains("localhost") && safe.contains("url(#gradient)"),"外部资源清理错误")
+        // CoreSVG scrambles Chinese fallback glyphs unless the fill is a literal color.
+        func ink(_ attributes:String,_ body:String) async throws -> Data {
+            let xml = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 40\" font-family=\"-apple-system, sans-serif\" \(attributes)>\(body)</svg>"
+            let loaded = try await NativeMediaImage.load(NativeMediaSource(xml),url:nil)
+            let area = SVGFrameRenderer.Size(points:NSSize(width:240,height:40),scale:2)!
+            let canvas = area.canvas()!
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            NSGraphicsContext.current = NSGraphicsContext(cgContext:canvas,flipped:false)
+            loaded.image.draw(in:area.bounds)
+            return Data(bytes:canvas.data!,count:canvas.bytesPerRow*canvas.height)
+        }
+        func label(_ paint:String) -> String { "<text x=\"8\" y=\"26\" font-size=\"16\" \(paint)>癌症早筛 Tempus 病历</text>" }
+        let literal = try await ink("",label("fill=\"rgb(13, 80, 13)\""))
+        for (root,body) in [("style=\"color:rgb(13, 80, 13)\"",label("fill=\"currentColor\"")),
+                            ("fill=\"currentColor\" color=\"rgb(13, 80, 13)\"",label("")),
+                            ("color=\"red\"","<g style=\"color: rgb(13, 80, 13) !important\">" + label("style=\"fill:currentColor\"") + "</g>"),
+                            ("color=\"rgb(13, 80, 13)\"","<style>.a{fill:currentcolor}</style>" + label("class=\"a\""))] {
+            let actual = try await ink(root,body)
+            try check(actual == literal,"currentColor 中文字形错误 " + root)
+        }
+        let gradient = "<defs><linearGradient id=\"g\"><stop stop-color=\"rgb(13, 80, 13)\"/></linearGradient></defs>"
+        let graded = String(decoding:try NativeMediaSVG.presentationData(Data(("<svg>" + gradient + label("fill=\"url(#g)\"") + "</svg>").utf8)),as:UTF8.self)
+        try check(graded.contains("font-family:PingFang SC") && graded.contains("url(#g)"),"渐变中文未指定字体")
         let assets = project.url.appendingPathComponent("assets")
         try fm.createDirectory(at:assets,withIntermediateDirectories:true)
         let file = assets.appendingPathComponent("a b.svg")
@@ -57,8 +81,13 @@ import AppKit
                   "原生视图未按比例缩放")
         view.isEditable = true
         view.frame = NSRect(x:0,y:0,width:600,height:160)
+        let host = NSWindow(contentRect:view.frame,styleMask:.borderless,backing:.buffered,defer:false)
+        host.isReleasedWhenClosed = false
+        defer { host.close() }
+        host.contentView?.addSubview(view)
         view.layoutSubtreeIfNeeded()
         let picture = view.subviews.compactMap { $0 as? NSImageView }.first
+        for _ in 0..<100 where picture?.image == nil { try await Task.sleep(for:.milliseconds(10)) }
         try check(picture?.frame.minX == 280 && picture?.image != nil,"原生视图位置或渲染错误")
         // Test the decisions used by mouseDown without showing a preview window.
         func verifyClicks(_ image:NativeMediaView, _ point:NSPoint, _ label:String) throws {
@@ -71,6 +100,11 @@ import AppKit
                   view.imageClick(count:1,at:NSPoint(x:20,y:80)) == .ignore,"调宽手柄或空白边缘识别错误")
         let remote = NativeMediaSource("![](https://example.invalid/icon%2ESVG?width=400#panel)")
         try check(remote.declaresSVG && embedded.declaresSVG && source.declaresSVG,"SVG 标识解析错误")
+        let fresh = NativeMediaView(raw:svg.replacingOccurrences(of:"示意图",with:"尚未载入"),model:model,path:note)
+        fresh.isEditable = true
+        fresh.frame = NSRect(x:0,y:0,width:80,height:40)
+        try check(fresh.loaded == nil && fresh.imageClick(count:1,at:NSPoint(x:40,y:20)) == .reference,
+                  "载入期间无法查看图片引用")
         for raw in [svg,embedded.content,"<img src='assets/a%20b.svg'>"] {
             let drawing = NativeMediaView(raw:raw,model:model,path:note)
             drawing.isEditable = true
@@ -78,8 +112,6 @@ import AppKit
             drawing.onEditSource = { edits += 1 }
             drawing.frame = NSRect(x:0,y:0,width:80,height:40)
             let point = NSPoint(x:40,y:20)
-            try check(drawing.loaded == nil && drawing.imageClick(count:1,at:point) == .reference,
-                      "载入期间无法查看图片引用")
             for _ in 0..<100 where drawing.loaded == nil { try await Task.sleep(for:.milliseconds(10)) }
             drawing.layoutSubtreeIfNeeded()
             try check(drawing.loaded?.svg == true && drawing.hitTest(point) === drawing,"内嵌图像命中失败")

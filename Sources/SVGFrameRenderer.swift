@@ -7,11 +7,14 @@ final class SVGFrameRenderer {
         let width: Int
         let height: Int
 
-        init?(points: NSSize, scale: CGFloat) {
+        /// Moving pictures stay below 2 megapixels to keep playback light.
+        /// A still is drawn once, so it can keep the full screen resolution.
+        init?(points: NSSize, scale: CGFloat, still: Bool = false) {
+            let side: CGFloat = still ? 8192 : 3072, pixels: CGFloat = still ? 12_000_000 : 2_000_000
             guard points.width.isFinite, points.height.isFinite, scale.isFinite,
                   points.width > 0, points.height > 0, scale > 0 else { return nil }
-            let factor = min(scale, 3072 / max(points.width,points.height),
-                             sqrt(2_000_000 / (points.width * points.height)))
+            let factor = min(scale, side / max(points.width,points.height),
+                             sqrt(pixels / (points.width * points.height)))
             width = max(1,Int(points.width * factor))
             height = max(1,Int(points.height * factor))
         }
@@ -19,7 +22,7 @@ final class SVGFrameRenderer {
         var bounds: CGRect { CGRect(x:0,y:0,width:width,height:height) }
         func canvas() -> CGContext? {
             CGContext(data:nil,width:width,height:height,bitsPerComponent:8,bytesPerRow:0,
-                      space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
+                      space:CGColorSpace(name:CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
         }
     }
 

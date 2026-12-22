@@ -118,7 +118,7 @@ struct CompanyTaskMenu: View {
             ForEach(CompanyTask.allCases) { task in
                 Button(task.title + "…") { m.launchCompany(task) }.help(task.help).disabled(task == .thesis && m.stockBook.history.isEmpty)
             }
-        } label: { Label("AI 研究", systemImage: "sparkles") }.fixedSize()
+        } label: { HeadingMenuLabel("AI 研究", symbol: "sparkles") }.fixedSize()
     }
 }
 
@@ -1392,56 +1392,5 @@ struct NewTopicQuestionPanel: View {
             if title.isEmpty { title = question.title }
             if topicID.isEmpty, let first = topics.first { topicID = first.topic.id }
         }
-    }
-}
-
-// MARK: - Topic side
-
-struct CompanySummary {
-    var latest: Judgment?
-    var cruxes: [Entry]
-    static func load(_ stock: ProjectAt) -> CompanySummary {
-        let book = (try? StockFiles.load(stock))?.0
-        let snapshot = (try? Files.scan(stock.url, indexSources: false)) ?? Snapshot()
-        let cruxes = snapshot.entries.filter { $0.kind == .questions && $0.role == "crux" && !$0.candidate && snapshot.hierarchy.parentID(of: $0) == nil }
-            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        return CompanySummary(latest: book?.history.first, cruxes: cruxes)
-    }
-}
-
-/// Shown on a topic's company entity: the stock project's current judgment and question status, without its content.
-struct LinkedStockCard: View {
-    @ObservedObject var m: Workspace
-    let stock: ProjectAt
-    @State private var summary: CompanySummary?
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Image(systemName: "circle.fill").foregroundStyle(PageCategory.stock.color).font(UI.label)
-                Text("个股研究 · " + stock.stockLabel).font(UI.section)
-                Spacer()
-                Button("打开个股") { m.open(stock, at: .overview) }
-            }
-            if let latest = summary?.latest {
-                HStack(spacing: 6) {
-                    Text(latest.date.formatted(date: .abbreviated, time: .omitted)).font(UI.label).foregroundStyle(.secondary)
-                    if let d = latest.direction.flatMap(JudgmentDirection.init(rawValue:)), d != .none { Tag(text: d.label, color: PageCategory.judgment.color) }
-                    Text(latest.conclusion).font(UI.section).lineLimit(2)
-                }
-            } else if summary != nil {
-                Text("尚未发布投资判断").font(UI.text).foregroundStyle(.secondary)
-            }
-            ForEach((summary?.cruxes ?? []).prefix(6)) { crux in
-                HStack(spacing: 6) {
-                    Text(crux.title).font(UI.text).lineLimit(1)
-                    Spacer(minLength: 4)
-                    if let strength = EvidenceStrength(rawValue: crux.evidence) { Text(strength.label).font(UI.label).foregroundStyle(.secondary) }
-                    Text(crux.answered ? "已回答" : "待回答").font(UI.label).foregroundStyle(.secondary)
-                }
-            }
-        }
-        .padding(.horizontal, 24).padding(.vertical, 10)
-        .background(PageCategory.stock.color.opacity(0.06))
-        .task(id: stock.id + ":" + String(m.revision)) { summary = CompanySummary.load(stock) }
     }
 }

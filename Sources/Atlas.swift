@@ -70,6 +70,7 @@ struct EntityStockActions: View {
         }
         .sheet(isPresented: $choosing) {
             StockChooser(m: m, link: StockLink(projectID: topic.id, entityID: entity.id), suggested: entity.title)
+                .buttonStyle(.automatic).menuStyle(.automatic)
         }
     }
 }

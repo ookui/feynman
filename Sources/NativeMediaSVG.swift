@@ -39,7 +39,57 @@ actor NativeMediaSVG {
             }
         }
         guard let root = document.rootElement() else { throw Failure("无法解析 SVG。") }
+        settlePaint(root,color:"black",fill:"black")
         return Data(root.xmlString(options:.nodeCompactEmptyElement).utf8)
+    }
+
+    /// CoreSVG only applies font fallback correctly to text with a literal
+    /// fill. For currentColor or a paint server it draws the fallback font's
+    /// glyph numbers with the first font, turning Chinese into unrelated
+    /// symbols or blanks. Resolve currentColor as a browser would, and name a
+    /// Chinese font directly where the fill has to remain a gradient.
+    private static let currentColor = try! NSRegularExpression(pattern:#"(?i)(?<![\w-])currentcolor(?![\w-])"#)
+    private static let paintAttributes: Set<String> = [
+        "fill","stroke","stop-color","flood-color","lighting-color","color","style","values","from","to","by"
+    ]
+    private static func settlePaint(_ element:XMLElement,color inherited:String,fill inheritedFill:String) {
+        func declared(_ key:String) -> String? {
+            for rule in (element.attribute(forName:"style")?.stringValue ?? "").split(separator:";").reversed() {
+                let pair = rule.split(separator:":",maxSplits:1).map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }
+                if pair.count == 2, pair[0].lowercased() == key {
+                    return pair[1].replacingOccurrences(of:#"(?i)\s*!important$"#,with:"",options:.regularExpression)
+                }
+            }
+            return element.attribute(forName:key)?.stringValue?.trimmingCharacters(in:.whitespacesAndNewlines)
+        }
+        var color = inherited
+        if let value = declared("color"), !value.isEmpty, !value.lowercased().contains("var("),
+           !["currentcolor","inherit","initial","unset","revert"].contains(value.lowercased()) { color = value }
+        func settle(_ value:String) -> String {
+            currentColor.stringByReplacingMatches(in:value,range:NSRange(location:0,length:(value as NSString).length),
+                                                  withTemplate:NSRegularExpression.escapedTemplate(for:color))
+        }
+        for attribute in element.attributes ?? [] {
+            guard let name = attribute.localName?.lowercased(), paintAttributes.contains(name),
+                  let value = attribute.stringValue else { continue }
+            let settled = settle(value)
+            if settled != value { attribute.stringValue = settled }
+        }
+        if element.localName == "style", let rules = element.stringValue {
+            let settled = settle(rules)
+            if settled != rules { element.stringValue = settled }
+        }
+        var fill = inheritedFill
+        if let value = declared("fill"), value.lowercased() != "inherit" { fill = value }
+        if element.localName == "text", fill.range(of:#"(?i)(?:url|var)\("#,options:.regularExpression) != nil,
+           element.stringValue?.range(of:#"[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]"#,options:.regularExpression) != nil {
+            let style = (element.attribute(forName:"style")?.stringValue ?? "")
+                .trimmingCharacters(in:CharacterSet(charactersIn:"; \n\t"))
+            element.removeAttribute(forName:"style")
+            element.addAttribute(XMLNode.attribute(withName:"style",
+                stringValue:(style.isEmpty ? "" : style + ";") + "font-family:PingFang SC") as! XMLNode)
+        }
+        for case let child as XMLElement in element.children ?? [] { settlePaint(child,color:color,fill:fill) }
     }
 
     private static let external = try! NSRegularExpression(pattern:#"(?i)@import|url\(\s*['\"]?(?![#\s'\"])"#)
@@ -86,6 +136,12 @@ actor NativeMediaSVG {
         return Data(root.xmlString(options:.nodeCompactEmptyElement).utf8)
     }
     #endif
+
+    /// One finished picture for an SVG that is static, paused or not yet playing.
+    static func still(_ data:Data, at time:Double, size:SVGFrameRenderer.Size) async -> CGImage? {
+        guard !Task.isCancelled, let drawing = try? NativeMediaSVG(data:data) else { return nil }
+        return await drawing.render(at:time,size:size).image
+    }
 
     struct Frame {
         let image: CGImage?

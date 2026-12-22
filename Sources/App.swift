@@ -568,12 +568,18 @@ struct Sidebar: View {
                     }
                 } else {
                     ForEach(entries.filter { !m.snapshot.isWebReference($0) }) { e in
+                        // Companies with their own stock project stand out in the Stocks color.
+                        let studied = k == .entities && m.stock(for: e) != nil
+                        let tint = (studied ? PageCategory.stock : .kind(k)).color
                         Button { m.go(.entry(e.id)) } label: {
                             HStack(spacing:6) {
-                                Text((e.core ? "★ " : "") + e.title).fontWeight(e.core ? .bold : .regular).lineLimit(1); Spacer(minLength:0)
+                                Text((e.core ? "★ " : "") + e.title).fontWeight(e.core ? .bold : studied ? .semibold : .regular)
+                                    .foregroundStyle(studied ? tint : Color.primary).lineLimit(1); Spacer(minLength:0)
                                 if e.origin == "预研提取" { Tag(text:e.origin,color:Color(white: 0.42)) }
                             }
-                        }.buttonStyle(SidebarLinkStyle(selected: m.place == .entry(e.id), color: PageCategory.kind(k).color)).padding(.leading,42).help(e.title).contextMenu { EntryActions(m: m, entry: e) }
+                        }.buttonStyle(SidebarLinkStyle(selected: m.place == .entry(e.id), color: tint))
+                            .background(tint.opacity(studied ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 5))
+                            .padding(.leading,42).help(studied ? e.title + " · 已建立个股深研" : e.title).contextMenu { EntryActions(m: m, entry: e) }
                             .pageLinkDrag(m.pageLink(e.title, .entry(e.id)))
                     }
                 }

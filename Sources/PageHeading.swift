@@ -104,7 +104,7 @@ struct QuestionStatusButton: View {
                 .foregroundStyle(question.answered ? Color(red: 0.34, green: 0.24, blue: 0.02) : .secondary)
                 .padding(.horizontal, 8).padding(.vertical, 3)
                 .background(question.answered ? Color.yellow.opacity(0.7) : Color.secondary.opacity(0.12), in: Capsule())
-        }.buttonStyle(.plain).fixedSize().help(question.answered ? "切回待回答" : "标为已回答")
+        }.buttonStyle(StatusActionStyle()).fixedSize().help(question.answered ? "切回待回答" : "标为已回答")
     }
 }
 
@@ -168,7 +168,9 @@ struct PageHeading<Content: View>: View {
     }
 
     private var actions: some View {
-        content().tint(accent.color).foregroundStyle(companyAccent == nil ? accent.color : ink)
+        let color = companyAccent == nil ? accent.color : ink
+        return content().buttonStyle(HeadingActionStyle(color: color)).menuStyle(.button).menuIndicator(.hidden)
+            .tint(accent.color).foregroundStyle(color)
     }
 
     private var tags: some View {
@@ -182,7 +184,65 @@ struct PageHeading<Content: View>: View {
     }
 }
 
+/// Shared by every button and menu in a page heading. The fill deepens and
+/// gains an outline under the pointer to show that it can be clicked.
+struct HeadingActionStyle: ButtonStyle {
+    let color: Color
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13)).lineLimit(1)
+            .padding(.horizontal, 12).frame(minHeight: 24)
+            .contentShape(Rectangle())
+            .modifier(HeadingActionHighlight(color: color, pressed: configuration.isPressed))
+    }
+}
+
+/// A custom button style does not draw the system's menu arrow.
+struct HeadingMenuLabel: View {
+    let title: String
+    let symbol: String?
+    init(_ title: String, symbol: String? = nil) { self.title = title; self.symbol = symbol }
+    var body: some View {
+        HStack(spacing: 6) {
+            if let symbol { Image(systemName: symbol) }
+            Text(title)
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).accessibilityHidden(true)
+        }
+    }
+}
+
+struct HeadingActionHighlight: ViewModifier {
+    let color: Color
+    var pressed = false
+    @State var hovered = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        let active = hovered && isEnabled
+        content.opacity(isEnabled ? 1 : 0.4)
+            .background(color.opacity(pressed ? 0.32 : active ? 0.22 : 0.09), in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(color.opacity(active ? 0.45 : 0)))
+            .onHover { hovered = $0 }
+    }
+}
+
+private struct StatusActionStyle: ButtonStyle {
+    private struct Outline: ViewModifier {
+        @State private var hovered = false
+        func body(content: Content) -> some View {
+            content.overlay(Capsule().strokeBorder(ink.opacity(hovered ? 0.45 : 0))).onHover { hovered = $0 }
+        }
+    }
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.contentShape(Capsule()).opacity(configuration.isPressed ? 0.7 : 1).modifier(Outline())
+    }
+}
+
 struct ResearchActionStyle: ButtonStyle {
+    private struct Hover: ViewModifier {
+        @State private var hovered = false
+        func body(content: Content) -> some View { content.brightness(hovered ? -0.1 : 0).onHover { hovered = $0 } }
+    }
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 13))
@@ -191,6 +251,7 @@ struct ResearchActionStyle: ButtonStyle {
             .foregroundStyle(.white)
             .background(.tint.opacity(configuration.isPressed ? 0.75 : 1),
                         in: RoundedRectangle(cornerRadius: 6))
+            .modifier(Hover())
     }
 }
 

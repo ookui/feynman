@@ -151,9 +151,6 @@ struct ProjectDetail: View {
                 if entry.kind == .questions && !m.showEntryRelations { Divider(); CruxSummaryBar(m: m, question: entry).id(entry.id) }
                 if entry.kind == .events { EventPanel(m: m, event: entry).id(entry.id) }
             }
-            if let entry, p.info.stock == nil, entry.kind == .entities, let stock = m.stock(for: entry) {
-                LinkedStockCard(m: m, stock: stock).id(stock.id)
-            }
             Divider()
             if case .failure(let err) = result, m.inlineNote?.path != path { Text(err.localizedDescription).padding() }
             else {
@@ -172,7 +169,6 @@ struct ProjectDetail: View {
             PageActions {
                 if e.kind == .questions {
                     Button { m.launch(.question, context: e.path) } label: { Label("AI 研究", systemImage: "sparkles") }
-                        .buttonStyle(ResearchActionStyle())
                 }
                 Button("关联…") { m.dialog = .relate(e) }
                 if e.kind == .entities, p.info.stock == nil {
@@ -181,11 +177,10 @@ struct ProjectDetail: View {
                 HStack(spacing: 8) {
                     if showsResearchButton {
                         Button { m.launch(.revise, context: e.path) } label: {
-                            Label("AI研究", systemImage: "sparkles")
+                            Label("AI 研究", systemImage: "sparkles")
                         }
-                        .buttonStyle(ResearchActionStyle())
                     }
-                    Menu("更多") {
+                    Menu {
                         if m.canEditNote(e.path) { Button("Insert Link…") { m.editorCommand("edit.link") } }
                         Button(e.core ? "取消核心标记" : "标为核心条目") { m.toggleCore(e) }
                         if e.kind != .questions && !showsResearchButton { Button("用 AI 修订正文") { m.launch(.revise, context:e.path) } }
@@ -209,7 +204,7 @@ struct ProjectDetail: View {
                         Divider()
                         Button("合并到其他条目…") { m.dialog = .merge(e) }
                         Button("删除条目…") { m.dialog = .remove(e) }
-                    }.fixedSize()
+                    } label: { HeadingMenuLabel("更多") }.fixedSize()
                 }
             }
         }

@@ -148,6 +148,27 @@ final class NativeMediaImage {
         return c
     }()
 
+    /// Finished stills survive scrolling and page changes within a fixed budget.
+    private static let stills: NSCache<NSString,CGImage> = {
+        let c = NSCache<NSString,CGImage>()
+        c.totalCostLimit = 160 * 1024 * 1024
+        return c
+    }()
+    private let identity = UUID().uuidString
+
+    private func stillKey(_ time: Double, _ size: SVGFrameRenderer.Size) -> NSString {
+        "\(identity) \(time) \(size.width)x\(size.height)" as NSString
+    }
+    func cachedStill(at time: Double, size: SVGFrameRenderer.Size) -> CGImage? {
+        Self.stills.object(forKey:stillKey(time,size))
+    }
+    func still(at time: Double, size: SVGFrameRenderer.Size) async -> CGImage? {
+        if let ready = cachedStill(at:time,size:size) { return ready }
+        guard let drawn = await NativeMediaSVG.still(data,at:time,size:size) else { return nil }
+        Self.stills.setObject(drawn,forKey:stillKey(time,size),cost:drawn.bytesPerRow * drawn.height)
+        return drawn
+    }
+
     func makeAnimation() async throws -> NativeMediaSVG { try NativeMediaSVG(data:data) }
 
     private init(_ bytes: Data) throws {
@@ -177,16 +198,23 @@ final class NativeMediaImage {
         image = decoded
     }
 
+    private static func cacheKey(_ source: NativeMediaSource, url: URL?) throws -> NSString? {
+        guard let url else { return source.content as NSString }
+        guard url.isFileURL else { return nil }
+        let values = try url.resourceValues(forKeys:[.contentModificationDateKey,.fileSizeKey])
+        return "\(url.absoluteString) \(values.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0) \(values.fileSize ?? 0)" as NSString
+    }
+
+    /// An unchanged picture from an earlier visit needs no loading state.
+    static func cached(_ source: NativeMediaSource, url: URL?) -> NativeMediaImage? {
+        guard let key = try? cacheKey(source,url:url) else { return nil }
+        return cache.object(forKey:key)
+    }
+
     /// Decode away from the main actor. The on-disk cache key includes file
     /// metadata. Remote images use URLSession's HTTP caching semantics instead.
     static func load(_ source: NativeMediaSource, url: URL?) async throws -> NativeMediaImage {
-        let key: NSString?
-        if let url {
-            if url.isFileURL {
-                let values = try url.resourceValues(forKeys:[.contentModificationDateKey,.fileSizeKey])
-                key = "\(url.absoluteString) \(values.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0) \(values.fileSize ?? 0)" as NSString
-            } else { key = nil }
-        } else { key = source.content as NSString }
+        let key = try cacheKey(source,url:url)
         if let key, let item = cache.object(forKey:key) { return item }
         try Task.checkCancellation()
         let bytes: Data
@@ -253,6 +281,12 @@ final class NativeMediaImage {
     private var imagePreview: ReaderImagePanel?
     private var loading: Task<Void,Never>?
     private var animating: Task<Void,Never>?
+    private var playingSize: SVGFrameRenderer.Size?
+    private var drawing: (size: SVGFrameRenderer.Size, task: Task<Void,Never>)?
+    private var shownSize: SVGFrameRenderer.Size?
+    private var preparedSize: SVGFrameRenderer.Size?
+    private var playhead: Double = 0
+    private var finished = false
     private var drag: ResizeDrag?
     private var edgeTracking: NSTrackingArea?
     private var handles: MediaResizeHandles?
@@ -280,28 +314,38 @@ final class NativeMediaImage {
                 try model.noteImages.retainImage(at:url)
                 originalFile = NoteImageFile.Identity(url)
             }
+            if let ready = NativeMediaImage.cached(source,url:sourceURL) { present(ready); return }
             loading = Task { [weak self, source, sourceURL] in
                 do {
                     let loaded = try await NativeMediaImage.load(source,url:sourceURL)
                     guard !Task.isCancelled, let self else { return }
-                    self.loaded = loaded
-                    // SVG-backed NSImages are lazy. Even showing the original
-                    // once would rasterize the entire scene on the main thread.
-                    if loaded.animated {
-                        self.picture.animates = false
-                        self.picture.wantsLayer = true
-                    } else { self.picture.image = loaded.image }
-                    self.needsLayout = true
-                    self.status.isHidden = true
-                    self.updateSize(loaded.image.size)
-                    self.refreshAnimation()
-                    self.reader?.imageReferenceBar?.didLoad(self)
+                    self.present(loaded)
                 } catch { self?.showError(error) }
             }
         } catch { showError(error) }
     }
     required init?(coder:NSCoder) { fatalError() }
-    deinit { loading?.cancel(); animating?.cancel() }
+    deinit {
+        loading?.cancel()
+        animating?.cancel()
+        drawing?.task.cancel()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    private func present(_ loaded: NativeMediaImage) {
+        self.loaded = loaded
+        if loaded.svg {
+            // SVG-backed NSImages are lazy and would rasterize on the main
+            // thread each time they come into view. Show prepared bitmaps.
+            picture.animates = false
+            picture.wantsLayer = true
+        } else { picture.image = loaded.image }
+        needsLayout = true
+        status.isHidden = true
+        updateSize(loaded.image.size)
+        refreshDrawing()
+        reader?.imageReferenceBar?.didLoad(self)
+    }
 
     private func showError(_ error:Error) {
         status.isHidden = false
@@ -378,9 +422,29 @@ final class NativeMediaImage {
         playerView?.frame = area
         status.frame = NSRect(x:0,y:max(0,bounds.midY-10),width:bounds.width,height:20)
         window?.invalidateCursorRects(for:self)
+        refreshDrawing()
     }
+    override func setFrameOrigin(_ origin: NSPoint) {
+        super.setFrameOrigin(origin)
+        refreshDrawing()
+    }
+    override func viewDidEndLiveResize() { super.viewDidEndLiveResize(); refreshDrawing() }
+    override func viewDidHide() { super.viewDidHide(); refreshDrawing() }
+    override func viewDidUnhide() { super.viewDidUnhide(); refreshDrawing() }
+    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); refreshDrawing() }
+    @objc private func surroundingsChanged() { refreshDrawing() }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        center.removeObserver(self)
+        if let window {
+            center.addObserver(self,selector:#selector(surroundingsChanged),name:NSWindow.didChangeOcclusionStateNotification,object:window)
+            if let clip = enclosingScrollView?.contentView {
+                clip.postsBoundsChangedNotifications = true
+                center.addObserver(self,selector:#selector(surroundingsChanged),name:NSView.boundsDidChangeNotification,object:clip)
+            }
+        }
         if window == nil {
             endResize()
             hideHandles()
@@ -388,64 +452,115 @@ final class NativeMediaImage {
             imagePreview?.close()
             imagePreview = nil
         }
-        refreshAnimation()
+        refreshDrawing()
     }
-    private var visibleAnimationSize: SVGFrameRenderer.Size? {
-        // AppKit may return the entire scroll viewport in local coordinates,
-        // even when that rectangle is completely outside the image.
-        guard let window, window.occlusionState.contains(.visible),
-              !isHiddenOrHasHiddenAncestor, picture.visibleRect.intersects(picture.bounds) else { return nil }
-        return SVGFrameRenderer.Size(points:picture.bounds.size,scale:window.backingScaleFactor)
+
+    /// Distance from the viewport in screens. Zero means on screen.
+    private var distance: CGFloat {
+        guard !isHiddenOrHasHiddenAncestor else { return .infinity }
+        guard let scroll = enclosingScrollView, let document = scroll.documentView else {
+            return picture.visibleRect.isEmpty ? .infinity : 0
+        }
+        let viewport = scroll.documentVisibleRect
+        let area = picture.convert(picture.bounds,to:document)
+        guard viewport.height > 0 else { return .infinity }
+        return max(0,area.minY-viewport.maxY,viewport.minY-area.maxY) / viewport.height
     }
-    private func refreshAnimation() {
+
+    /// Driven by scrolling, layout and window changes. A still is prepared as
+    /// soon as the page opens, so an SVG never has to appear from a blank area.
+    /// Playback only runs on screen and leaves its last frame in place.
+    private func refreshDrawing() {
+        guard let loaded, loaded.svg else { return }
+        guard let window, let size = SVGFrameRenderer.Size(points:picture.bounds.size,scale:window.backingScaleFactor,
+                                                           still:!loaded.animated) else { stopPlayback(); return }
+        if drag != nil || (inLiveResize && picture.image != nil) { stopPlayback(); return }
+        let distance = self.distance
+        let plays = loaded.animated && !finished && distance == 0 && window.occlusionState.contains(.visible) &&
+            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if distance > 4, picture.image != nil {
+            // The shared cache keeps recent stills. A long note need not hold them all.
+            picture.image = nil
+            shownSize = nil
+        }
+        if picture.image == nil || (shownSize != size && !plays) { prepareStill(loaded,size:size,distance:distance) }
+        if plays { play(loaded,size:size) } else { stopPlayback() }
+    }
+
+    private func prepareStill(_ loaded: NativeMediaImage, size: SVGFrameRenderer.Size, distance: CGFloat) {
+        let time = finished ? playhead : 0
+        if let ready = loaded.cachedStill(at:time,size:size) {
+            if distance <= 4 { showStill(ready,size:size) }
+            return
+        }
+        if let drawing, drawing.size == size {
+            // Waiting at a higher priority also raises work already in progress.
+            if distance <= 1 { Task(priority:.userInitiated) { await drawing.task.value } }
+            return
+        }
+        // Prepare a distant image once. If the cache had to drop it again, wait until it is close.
+        if distance > 4, preparedSize == size { return }
+        preparedSize = size
+        drawing?.task.cancel()
+        let task = Task.detached(priority:distance <= 1 ? .userInitiated : .utility) { [weak self] in
+            let image = await loaded.still(at:time,size:size)
+            guard !Task.isCancelled else { return }
+            await self?.finishStill(image,size:size)
+        }
+        drawing = (size,task)
+    }
+    private func finishStill(_ image: CGImage?, size: SVGFrameRenderer.Size) {
+        guard drawing?.size == size else { return }
+        drawing = nil
+        guard picture.image == nil || (animating == nil && shownSize != size), distance <= 4 else { return }
+        if let image { showStill(image,size:size) }
+        else { picture.image = loaded?.image; shownSize = size }
+    }
+    private func showStill(_ image: CGImage, size: SVGFrameRenderer.Size) {
+        guard let loaded else { return }
+        picture.image = NSImage(cgImage:image,size:loaded.image.size)
+        shownSize = size
+        if !finished { playhead = 0 }
+    }
+
+    private func stopPlayback() {
         animating?.cancel()
-        guard let loaded, loaded.animated else { return }
-        guard window != nil else { picture.image = loaded.image; return }
-        picture.image = nil
+        animating = nil
+        playingSize = nil
+    }
+    private func play(_ loaded: NativeMediaImage, size: SVGFrameRenderer.Size) {
+        guard animating == nil || playingSize != size else { return }
+        stopPlayback()
+        playingSize = size
         animating = Task(priority:.utility) { [weak self] in
-            var animator: NativeMediaSVG?
-            var stillSize: SVGFrameRenderer.Size?
-            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            guard let animator = try? await loaded.makeAnimation() else { return }
             let clock = ProcessInfo.processInfo
-            let start = clock.systemUptime
-            var lastVisible = start
+            var last = clock.systemUptime
             while !Task.isCancelled {
                 let now = clock.systemUptime
-                var delay = 0.15
-                if self?.drag != nil || self?.inLiveResize == true {
-                    lastVisible = now
-                } else if let size = self?.visibleAnimationSize {
-                    lastVisible = now
-                    if size != stillSize, now >= (self?.reader?.animationHoldUntil ?? 0) {
-                        if animator == nil { animator = try? await loaded.makeAnimation() }
-                        guard let animation = animator, !Task.isCancelled else { return }
-                        // One outstanding frame per image. Sample the clock again
-                        // after a pause instead of queuing missed frames.
-                        let frame = await animation.render(at:reduceMotion ? 0 : now-start,size:size)
-                        guard !Task.isCancelled else { return }
-                        if self?.visibleAnimationSize != size || self?.drag != nil || self?.inLiveResize == true {
-                            animator = nil
-                        } else {
-                            if let bitmap = frame.image {
-                                self?.picture.image = NSImage(cgImage:bitmap,size:loaded.image.size)
-                            }
-                            if frame.finished || reduceMotion {
-                                stillSize = size
-                                animator = nil
-                            }
-                            delay = max(0.016,1.0/15 - (clock.systemUptime-now))
-                        }
+                let hold = (self?.reader?.animationHoldUntil ?? 0) - now
+                var delay = hold
+                if hold <= 0 {
+                    // One outstanding frame per image. Time spent off screen or
+                    // held back by scrolling does not advance the animation.
+                    guard let time = self?.advancePlayhead(now-last) else { return }
+                    let frame = await animator.render(at:time,size:size)
+                    guard !Task.isCancelled, let self else { return }
+                    if let bitmap = frame.image {
+                        self.picture.image = NSImage(cgImage:bitmap,size:loaded.image.size)
+                        self.shownSize = size
                     }
-                } else if now - lastVisible > 0.8 {
-                    // Do not retain full-resolution surfaces for the entire note.
-                    animator = nil
-                    stillSize = nil
-                    if self?.picture.image != nil { self?.picture.image = nil }
-                    delay = 0.3
+                    if frame.finished { self.finished = true; return }
+                    delay = max(0.016,1.0/15 - (clock.systemUptime-now))
                 }
+                last = hold > 0 ? now + hold : now
                 do { try await Task.sleep(for:.seconds(delay)) } catch { return }
             }
         }
+    }
+    private func advancePlayhead(_ elapsed: Double) -> Double {
+        playhead += max(0,elapsed)
+        return playhead
     }
 
     override func hitTest(_ point:NSPoint) -> NSView? {
@@ -566,6 +681,7 @@ final class NativeMediaImage {
         drag.preview?.removeFromSuperview()
         picture.isHidden = false
         window?.invalidateCursorRects(for:self)
+        refreshDrawing()
     }
     override func mouseUp(with event:NSEvent) {
         guard let drag, isEditable else { return }
