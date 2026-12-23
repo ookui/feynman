@@ -165,7 +165,9 @@ struct ProjectSearchHit: Identifiable {
     var titleMatch = false
     var titleRanges: [NSRange] = []
     var aliasRanges: [NSRange] = []
-    var id: String { item.id }
+    /// Set when the hit belongs to a project other than the open one.
+    var owner: ProjectAt? = nil
+    var id: String { (owner.map { $0.id + "/" } ?? "") + item.id }
 }
 
 private struct IndexedBody {
@@ -361,10 +363,15 @@ struct ProjectSearchIndex {
             if entriesOnly {
                 guard case .entry = record.item.target else { continue }
             }
-            let bodies = record.bodies.filter { document == nil || $0.path == document }
-            if document != nil && bodies.isEmpty { continue }
+            if options.excluded.contains(record.item.kind?.rawValue ?? ProjectSearchOptions.documents) { continue }
+            // The page of a reference shows its attachment, whose text has its own path.
+            let wholePage = document != nil && record.item.kind == .references && record.bodies.first?.path == document
+            let inScope = record.bodies.filter { document == nil || wholePage || $0.path == document }
+            if document != nil && inScope.isEmpty { continue }
+            let bodies = options.field == .title ? [] : inScope
+            let searchesTitle = options.field != .body
             let occurrences = bodies.flatMap { $0.occurrences(regex) }
-            let titleRanges = regex.matches(in: record.item.title, range: NSRange(record.item.title.startIndex..., in: record.item.title))
+            let titleRanges = !searchesTitle ? [] : regex.matches(in: record.item.title, range: NSRange(record.item.title.startIndex..., in: record.item.title))
                 .map(\.range).filter { $0.length > 0 }
             let exactTitle = !titleRanges.isEmpty
             if options.strict || latinPhrase {
@@ -373,7 +380,7 @@ struct ProjectSearchIndex {
                 }
                 continue
             }
-            let titles = record.titles.enumerated().compactMap { i, title -> (Int, SearchTerms.Match)? in
+            let titles = !searchesTitle ? [] : record.titles.enumerated().compactMap { i, title -> (Int, SearchTerms.Match)? in
                 guard let hit = needle.match(in: title.compact as NSString) else { return nil }
                 let wholeWord = needle.words.count == 1 && title.words.contains(needle.compact)
                 let tier = hit.tier == 0 || wholeWord ? hit.tier : hit.tier + 1
@@ -393,7 +400,7 @@ struct ProjectSearchIndex {
             }
             var matches = bodies.compactMap { body in needle.match(in: body.compact).map { ($0, body) } }
             var partialTitleRanges: [NSRange] = []
-            if let title = record.titles.first, let remaining = needle.remainingTerms(after: title.compact as NSString) {
+            if options.field == .all, let title = record.titles.first, let remaining = needle.remainingTerms(after: title.compact as NSString) {
                 let terms = needle.words.compactMap { word -> NSRange? in
                     let range = (title.compact as NSString).range(of: word, options: .literal)
                     return range.location == NSNotFound ? nil : range
@@ -421,11 +428,21 @@ func documentLabel(_ path: String) -> String {
 
 // SimaQ's separator rules and ICU variant groups preserve original UTF-16 ranges.
 struct ProjectSearchOptions: Equatable {
+    enum Field: String, CaseIterable { case all = "标题和正文", title = "仅标题", body = "仅正文" }
+    /// The key for reports and project documents in `excluded`; entries use their kind.
+    static let documents = "documents"
+    var field = Field.all
+    var excluded: Set<String> = []
     var whole = false
     var sensitive = false
     var exact = false
     var isRegex = false
     var strict: Bool { whole || sensitive || exact || isRegex }
+    /// Find in page matches any substring, ignoring case and Simplified / Traditional variants.
+    static func pageMatcher(_ q: String) -> NSRegularExpression? {
+        guard !q.isEmpty else { return nil }
+        return try? NSRegularExpression(pattern: ChineseSearchForms.shared.literalPattern(q), options: [.caseInsensitive])
+    }
     func matcher(_ q: String) -> NSRegularExpression? {
         let separators = try! NSRegularExpression(pattern: #"[\s_\-‐‑‒–—―−]+"#)
         let transition = try! NSRegularExpression(pattern: #"(?<=\p{Han})(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])(?=\p{Han})"#)

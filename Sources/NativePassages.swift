@@ -13,6 +13,8 @@ import AppKit
 }
 
 extension NativeReaderView {
+    private static let findColor = NSColor(srgbRed: 1, green: 0.93, blue: 0.62, alpha: 1)
+
     private func color(for mark: Mark) -> NSColor {
         if mark.anchor == model.focus { return NSColor(srgbRed: 0.78, green: 0.86, blue: 0.94, alpha: 1) }
         switch mark.kind {
@@ -46,6 +48,10 @@ extension NativeReaderView {
             ]
             layout.addTemporaryAttributes(attrs, forCharacterRange: overlap)
         }
+        for range in findRanges where NSMaxRange(range) <= storage.length {
+            let overlap = NSIntersectionRange(range, scope)
+            if overlap.length > 0 { layout.addTemporaryAttribute(.backgroundColor, value: Self.findColor, forCharacterRange: overlap) }
+        }
         if let searchRange, searchRange.length > 0, NSMaxRange(searchRange) <= storage.length {
             let overlap = NSIntersectionRange(searchRange, scope)
             if overlap.length > 0 {
@@ -78,6 +84,10 @@ extension NativeReaderView {
                 let hit = NSIntersectionRange(range, block.range)
                 guard hit.length > 0 else { return nil }
                 return (NSRange(location: hit.location-block.range.location, length: hit.length), color(for: mark))
+            } + findRanges.compactMap { range in
+                let hit = NSIntersectionRange(range, block.range)
+                guard hit.length > 0 else { return nil }
+                return (NSRange(location: hit.location-block.range.location, length: hit.length), Self.findColor)
             })
             table.onPassage = { [weak self, weak table] index in
                 guard let self, let table, let current = self.blocks.first(where: { $0.view === table }) else { return false }
@@ -100,6 +110,7 @@ extension NativeReaderView {
             passages = passages.compactMap { range, mark in adjusted(range).map { ($0, mark) } }
         }
         searchRange = searchRange.flatMap(adjusted)
+        if !findRanges.isEmpty { findRanges = findRanges.compactMap(adjusted) }
     }
 
     func showSearch(_ hit: SearchOccurrence?) {
@@ -116,6 +127,11 @@ extension NativeReaderView {
                 }
             }
         }
+        paintSearchInTables()
+        displayPassages()
+    }
+
+    func paintSearchInTables() {
         for block in blocks {
             guard let table = block.view as? NativeTableView else { continue }
             let target: NSRange? = searchRange.flatMap {
@@ -125,7 +141,6 @@ extension NativeReaderView {
             }
             table.highlight(target)
         }
-        displayPassages()
     }
 
     func destination() -> NSRange? {

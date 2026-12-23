@@ -113,6 +113,22 @@ enum Dialog: Identifiable {
     }
     @Published var searchOptions = ProjectSearchOptions() { didSet { updateSearch() } }
     @Published var searchDocument: String? { didSet { updateSearch() } }
+    /// Search every project and stock in the working folder, not only the open one.
+    @Published var searchAll = false {
+        didSet {
+            guard searchAll != oldValue else { return }
+            if searchAll { rebuildOtherIndexes() } else { othersTask?.cancel(); indexingOthers = false }
+            updateSearch()
+        }
+    }
+    @Published private(set) var indexingOthers = false
+    private var otherIndexes: [(project: ProjectAt, index: ProjectSearchIndex)] = []
+    private var othersTask: Task<Void, Never>?
+    let pageFind = PageFind()
+    /// The Markdown view that shows the current page, read-only attachments included.
+    weak var pageReader: NativeReaderView?
+
+    func searchTitle(of path: String) -> String { snapshot.entry(at: path)?.title ?? snapshot.pageTitle(path) }
     @Published var searchLanding: SearchOccurrence?
     @Published var searchNavigation: UUID?
     weak var noteReader: NativeReaderView?
@@ -190,6 +206,16 @@ enum Dialog: Identifiable {
 
     func openSearchOccurrence(_ hit: ProjectSearchHit, _ occurrence: SearchOccurrence?) {
         guard finishInlineNote() else { return }
+        if let owner = hit.owner {
+            let query = search
+            open(owner)
+            guard project?.id == owner.id else { return }
+            var local = hit
+            local.owner = nil
+            openSearchOccurrence(local, occurrence)
+            search = query
+            return
+        }
         if case .material = hit.item.target { openSearchItem(hit.item) }
         if let occurrence {
             if let entry = snapshot.entry(at: occurrence.path) { go(.entry(entry.id)) }
@@ -209,6 +235,31 @@ enum Dialog: Identifiable {
         searchLanding = nil
         search = ""
         retainedSearchKeys = project.flatMap { preferences.stringArray(forKey: "searchPins." + $0.id) } ?? []
+        if project == nil { searchAll = false } else if searchAll { rebuildOtherIndexes() }
+    }
+
+    private func rebuildOtherIndexes() {
+        othersTask?.cancel()
+        guard let project else { return }
+        let others = (projects + stocks).filter { $0.id != project.id }
+        let previous = Dictionary(otherIndexes.map { ($0.project.id, $0.index) }, uniquingKeysWith: { first, _ in first })
+        indexingOthers = true
+        let worker = Task.detached(priority: .utility) { () -> [(project: ProjectAt, index: ProjectSearchIndex)] in
+            var result: [(project: ProjectAt, index: ProjectSearchIndex)] = []
+            for item in others {
+                if Task.isCancelled { break }
+                guard let snapshot = try? Files.scan(item.url) else { continue }
+                result.append((item, ProjectSearchIndex(snapshot: snapshot, root: item.url, previous: previous[item.id] ?? ProjectSearchIndex())))
+            }
+            return result
+        }
+        othersTask = Task {
+            let indexes = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled else { return }
+            otherIndexes = indexes
+            indexingOthers = false
+            updateSearch(clearResults: false)
+        }
     }
 
     private func rebuildSearchIndex(_ project: ProjectAt) {
@@ -231,10 +282,19 @@ enum Dialog: Identifiable {
         if clearResults { searchHits = [] }
         searchPending = !search.clean.isEmpty
         guard searchPending else { return }
+        let others = searchAll ? otherIndexes.filter { $0.project.id != project?.id } : []
         searchTask = Task { [searchIndex, search, searchOptions, searchDocument] in
             try? await Task.sleep(for: .milliseconds(90))
             guard !Task.isCancelled else { return }
-            let worker = Task.detached(priority: .userInitiated) { searchIndex.results(search, options: searchOptions, document: searchDocument) }
+            let worker = Task.detached(priority: .userInitiated) {
+                searchIndex.results(search, options: searchOptions, document: searchDocument) + others.flatMap { other in
+                    other.index.results(search, options: searchOptions).map { hit in
+                        var hit = hit
+                        hit.owner = other.project
+                        return hit
+                    }
+                }
+            }
             let hits = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled else { return }
             searchHits = hits

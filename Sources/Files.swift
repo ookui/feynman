@@ -103,6 +103,8 @@ struct ResearchTurn: Codable, Hashable, Identifiable {
     var date = ISO8601DateFormatter().string(from: Date())
     var question: String
     var answer: String
+    /// Provider, model and thinking level of the run. Absent in turns saved by earlier versions.
+    var model: String? = nil
 }
 
 struct Entry: Identifiable, Hashable {

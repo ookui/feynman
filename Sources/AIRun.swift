@@ -6,6 +6,8 @@ struct RunStream {
     var text = ""
     var activity: [String] = []
     var failure: String?
+    /// The full model name reported by the CLI. Codex does not report one.
+    var model: String?
 
     mutating func consume(_ data: Data, provider: ResearchProvider, final: Bool = false) {
         pending.append(data)
@@ -15,6 +17,8 @@ struct RunStream {
             pending = Data(pending[pending.index(after: newline)...])
             guard let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
             let type = event["type"] as? String
+            if (type == "system" && event["subtype"] as? String == "init") || type == "init",
+               let value = event["model"] as? String, !value.isEmpty { model = value }
             switch provider {
             case .claude:
                 if type == "stream_event", let detail = event["event"] as? [String: Any],
@@ -96,7 +100,11 @@ enum RunScope: Equatable {
     let id = UUID()
     let project: ProjectAt
     let job: Job
-    let provider: ResearchProvider
+    /// Chosen in the prompt box for this run only; the defaults live in Settings.
+    @Published var provider: ResearchProvider { didSet { if provider != oldValue { choice = .saved(for: provider) } } }
+    @Published var choice: ModelChoice
+    /// Provider, model and thinking level of the last run.
+    @Published private(set) var modelLabel = ""
     let root: URL
     let directory: URL
     let scope: RunScope
@@ -142,7 +150,9 @@ enum RunScope: Equatable {
         self.initialPrompt = prompt
         self.target = target
         self.followUp = followUp
-        provider = ResearchProvider.selected
+        let selected = ResearchProvider.selected
+        provider = selected
+        choice = .saved(for: selected)
     }
 
     var task: CompanyTask? { if case .company(let task) = job { return task }; return nil }
@@ -187,7 +197,7 @@ enum RunScope: Equatable {
         }
     }
 
-    static func arguments(_ provider: ResearchProvider, scope: RunScope, directory: URL, root: URL, answer: URL, schema: URL? = nil) -> [String] {
+    static func arguments(_ provider: ResearchProvider, scope: RunScope, directory: URL, root: URL, answer: URL, schema: URL? = nil, choice: ModelChoice = ModelChoice()) -> [String] {
         let sameRoot = directory.standardizedFileURL.resolvingSymlinksInPath() == root.standardizedFileURL.resolvingSymlinksInPath()
         switch provider {
         case .claude:
@@ -207,18 +217,18 @@ enum RunScope: Equatable {
             var args = ["-p", "--verbose", "--output-format", "stream-json", "--include-partial-messages",
                         "--tools", tools, "--allowedTools", (allowed + extra).joined(separator: ",")]
             if !sameRoot { args += ["--add-dir", root.path] }
-            return args
+            return args + provider.modelArguments(choice)
         case .codex:
             var args = ["--search", "-C", directory.path]
             if scope != .none { args += ["-c", "sandbox_workspace_write.network_access=true"] }
             if (scope == .theses || scope == .knowledge) && !sameRoot { args += ["--add-dir", root.path] }
-            args += ["exec", "--sandbox", scope == .none ? "read-only" : "workspace-write", "--skip-git-repo-check", "--json"]
+            args += ["exec", "--sandbox", scope == .none ? "read-only" : "workspace-write", "--skip-git-repo-check", "--json"] + provider.modelArguments(choice)
             if let schema { args += ["--output-schema", schema.path] }
             return args + ["--output-last-message", answer.path, "-"]
         case .gemini:
             var args = ["--output-format", "stream-json", "--approval-mode", scope == .none ? "plan" : "auto_edit"]
             if !sameRoot { args += ["--include-directories", root.path] }
-            return args + ["-p", "执行标准输入中的研究任务。"]
+            return args + provider.modelArguments(choice) + ["-p", "执行标准输入中的研究任务。"]
         }
     }
 
@@ -253,9 +263,10 @@ enum RunScope: Equatable {
             let token = generation
             let schema = target?.responseSchema.flatMap { Bundle.main.resourceURL?.appendingPathComponent($0) }
             phase = .running
+            modelLabel = provider.modelLabel(choice)
             status = provider.rawValue + " 正在" + title
             process = try ResearchPTY(cli: cli, directory: directory,
-                                      arguments: Self.arguments(provider, scope: scope, directory: directory, root: root, answer: answer, schema: schema),
+                                      arguments: Self.arguments(provider, scope: scope, directory: directory, root: root, answer: answer, schema: schema, choice: choice),
                                       inputFile: input, outputFile: output, cols: 120, rows: 30) { [weak self] bytes in
                 guard let self, self.generation == token else { return }
                 self.diagnostics = String((self.diagnostics + String(decoding: bytes, as: UTF8.self)).suffix(2000))
@@ -291,6 +302,10 @@ enum RunScope: Equatable {
     private func read(final: Bool = false) {
         stream.consume((try? events?.readToEnd()) ?? Data(), provider: provider, final: final)
         if reply != stream.text { reply = stream.text }
+        if let model = stream.model {
+            let label = provider.modelLabel(choice, reported: model)
+            if modelLabel != label { modelLabel = label }
+        }
         if activity != stream.activity {
             activity = stream.activity
             if running, let last = activity.last { status = provider.rawValue + " · " + last }
@@ -319,7 +334,7 @@ enum RunScope: Equatable {
         if let target {
             do {
                 let response = target.isQuestion || target.requiresTextEdits ? Self.unfenced(reply) : reply
-                if target.isQuestion { turn?.answer = try target.turnAnswer(response) }
+                if target.isQuestion { turn?.answer = try target.turnAnswer(response); turn?.model = modelLabel }
                 let body = try target.materializedAnswer(response)
                 status = try target.save(body, in: project, turn: turn)
                 if target.isQuestion, let answer = turn?.answer { reply = answer }
@@ -335,9 +350,25 @@ enum RunScope: Equatable {
             phase = .finished
             status = title + "完成" + (changed.isEmpty ? "，没有文件改动。" : "，更新了 " + String(changed.count) + " 个文件。")
         }
+        if target?.isQuestion != true { recordRun() }
         release()
         refresh()
         onSaved?()
+    }
+
+    /// Questions keep the model with each turn. Other results name it in the project's process log.
+    private func recordRun() {
+        do {
+            if let note = workspace?.inlineNote, note.path == "log.md", note.project.id == project.id { throw Failure("") }
+            let log = try Files.child(project.url, "log.md")
+            let old = try Files.contents(log)
+            let format = DateFormatter()
+            format.locale = Locale(identifier: "en_US_POSIX")
+            format.dateFormat = "yyyy-MM-dd HH:mm"
+            let line = "- " + format.string(from: Date()) + " · " + title + " · " + modelLabel + "\n"
+            let base = old ?? ""
+            try Files.save(log, base + (base.isEmpty || base.hasSuffix("\n") ? "" : "\n") + line, expected: old)
+        } catch { warnings.append("过程日志正在编辑或刚被修改，本次使用的模型没有写入：" + modelLabel) }
     }
 
     private func keepReply() {
@@ -494,6 +525,8 @@ extension Workspace {
         guard let root, !question.clean.isEmpty, case .entry(let entry)? = previous.target, !busy() else { return }
         let run = AIRun(workspace: self, project: previous.project, job: .research(.question), root: root, scope: .none,
                         title: "「" + entry.title + "」追问", context: previous.context, prompt: question.clean, target: .entry(entry), followUp: true)
+        run.provider = previous.provider
+        run.choice = previous.choice
         present(run)
         run.start()
     }
@@ -539,7 +572,8 @@ struct AIRunPanel: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(run.project.info.stock == nil ? run.project.info.title + " · " + run.title : run.project.stockLabel + " · " + run.title)
                 .font(.title2.bold()).lineLimit(2)
-            Text(run.provider.rawValue + " · " + run.subtitle).foregroundStyle(.secondary)
+            Text(run.subtitle).foregroundStyle(.secondary)
+            if run.phase != .draft { Text(run.modelLabel).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
             if run.phase == .draft { draft } else { progress }
             if run.phase == .finished, run.target?.isQuestion == true {
                 HStack {
@@ -570,6 +604,13 @@ struct AIRunPanel: View {
 
     private var draft: some View {
         VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 14) {
+                Picker("AI 服务", selection: $run.provider) {
+                    ForEach(ResearchProvider.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.fixedSize()
+                ModelPicker(provider: run.provider, choice: $run.choice).id(run.provider)
+            }.controlSize(.small)
+            Text("只用于本次运行，默认值在「设置 → AI 研究」中修改。").font(.caption).foregroundStyle(.secondary)
             Text(run.followUp ? "追问" : "提示词").font(.headline)
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $run.prompt).font(.body).padding(5)

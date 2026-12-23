@@ -45,18 +45,19 @@ struct Primary: ButtonStyle {
 struct FeynmanApp: App {
     @NSApplicationDelegateAdaptor(FeynmanDelegate.self) private var delegate
     @StateObject var model = Workspace()
+    @ObservedObject private var shortcuts = ShortcutStore.shared
     var body: some Scene {
         Window("Feynman", id: "workspace") {
             MainView(model: model).onAppear { delegate.workspace = model }.frame(minWidth: 790, minHeight: 530).preferredColorScheme(.light).tint(leaf)
         }.windowStyle(.hiddenTitleBar).defaultSize(width: 1150, height: 770)
         .commands {
-            CommandGroup(replacing: .newItem) { Button("New Project…") { model.dialog = .create }.keyboardShortcut("n") }
+            CommandGroup(replacing: .newItem) { Button("New Project…") { model.dialog = .create }.keyboardShortcut(shortcuts[.newProject].shortcut) }
             CommandGroup(replacing: .appSettings) { Button("Settings…") { model.dialog = .settings }.keyboardShortcut(",") }
             MarkdownCommands(model: model)
             HistoryCommands(model: model)
             CommandMenu("Research") {
-                Button("Atlas") { model.home() }.keyboardShortcut("l", modifiers: [.command,.shift])
-                Button("Refresh Files") { model.refresh() }.keyboardShortcut("r")
+                Button("Atlas") { model.home() }.keyboardShortcut(shortcuts[.atlas].shortcut)
+                Button("Refresh Files") { model.refresh() }.keyboardShortcut(shortcuts[.refresh].shortcut)
                 if model.project?.info.stock == nil {
                     Button { model.researchProject() } label: {
                         if model.hasPreflight { Text("Continue Project Research…") } else { Text("Start Preliminary Research") }
@@ -81,14 +82,15 @@ extension FocusedValues {
 }
 private struct HistoryCommands: Commands {
     @ObservedObject var model: Workspace
+    @ObservedObject var shortcuts = ShortcutStore.shared
     @FocusedValue(\.editingNavigationKeys) var editing
     var body: some Commands {
         let backEnabled = model.canGoBack && model.dialog == nil
         let forwardEnabled = model.canGoForward && model.dialog == nil
         let usingArrows = editing != true && model.inlineNote == nil
         CommandMenu("History") {
-            Button("Back") { model.navigate(.back) }.keyboardShortcut("[").disabled(!backEnabled)
-            Button("Forward") { model.navigate(.forward) }.keyboardShortcut("]").disabled(!forwardEnabled)
+            Button("Back") { model.navigate(.back) }.keyboardShortcut(shortcuts[.back].shortcut).disabled(!backEnabled)
+            Button("Forward") { model.navigate(.forward) }.keyboardShortcut(shortcuts[.forward].shortcut).disabled(!forwardEnabled)
             Divider()
             Button("Go to First Page") { model.navigate(.first) }.keyboardShortcut(.leftArrow)
                 .disabled(!backEnabled || !usingArrows)
@@ -206,14 +208,15 @@ struct MainView: View {
                     if !event.isARepeat, model.escapeSearch() { searchFocused = false }
                     return nil
                 }
-                guard modifiers == .command else { return event }
-                if event.charactersIgnoringModifiers == "f", let content = window.contentView,
+                let combo = KeyCombo(event: event), shortcuts = ShortcutStore.shared
+                if combo == shortcuts[.findInPage], let content = window.contentView,
                    HTMLReportHost.focusSearch(in:content) { return nil }
                 let move: HistoryMove
-                switch event.charactersIgnoringModifiers {
-                case "[": move = .back
-                case "]": move = .forward
+                switch combo {
+                case shortcuts[.back]: move = .back
+                case shortcuts[.forward]: move = .forward
                 default:
+                    guard modifiers == .command else { return event }
                     guard event.specialKey == .leftArrow || event.specialKey == .rightArrow else { return event }
                     if model.inlineNote != nil { return event }
                     if let editor = window.firstResponder as? NSTextView, editor.isEditable { return event }
@@ -437,20 +440,7 @@ struct Sidebar: View {
                             .buttonStyle(.plain).foregroundStyle(.secondary).help("清空搜索")
                     }
                 }.padding(.horizontal,12).padding(.bottom,8)
-                if searchFocused || !m.search.isEmpty || m.searchDocument != nil {
-                    HStack(spacing: 4) {
-                        Menu {
-                            Toggle("精确短语", isOn: $m.searchOptions.exact)
-                            Toggle("区分大小写", isOn: $m.searchOptions.sensitive)
-                            Toggle("全词匹配", isOn: $m.searchOptions.whole)
-                            Toggle("正则表达式", isOn: $m.searchOptions.isRegex)
-                            Divider()
-                            Button("搜索整个项目") { m.searchDocument = nil }
-                            if let path = m.currentNotePath { Button("只搜索当前文档") { m.searchDocument = path } }
-                        } label: { Label(m.searchDocument.map(documentLabel) ?? "整个项目", systemImage:"line.3.horizontal.decrease.circle") }
-                        .menuStyle(.borderlessButton)
-                    }.padding(.horizontal,12)
-                }
+                SearchSettingsMenu(m: m).padding(.horizontal, 12).padding(.bottom, 6)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 1) {
                         let retained = m.retainedItems
@@ -476,14 +466,14 @@ struct Sidebar: View {
                             } else { outline }
                         } else {
                             HStack {
-                                if m.searchPending || m.indexing { Text("正在搜索…") }
+                                if m.searchPending || m.indexing || m.indexingOthers { Text("正在搜索…") }
                                 else { Text("搜索结果（\(m.searchHits.count)）") }
                                 Spacer()
-                                if m.searchHits.contains(where: { !pinned.contains($0.id) }) {
-                                    Button("保留全部") { m.retainSearchItems(m.searchHits.map(\.item)) }
+                                if m.searchHits.contains(where: { $0.owner == nil && !pinned.contains($0.id) }) {
+                                    Button("保留全部") { m.retainSearchItems(m.searchHits.filter { $0.owner == nil }.map(\.item)) }
                                 }
                             }.font(.caption).foregroundStyle(.secondary).padding(.vertical, 4)
-                            if m.searchHits.isEmpty && !m.searchPending && !m.indexing {
+                            if m.searchHits.isEmpty && !m.searchPending && !m.indexing && !m.indexingOthers {
                                 Text("没有匹配的条目").font(.callout).foregroundStyle(.secondary).padding(.vertical, 8)
                             }
                             ForEach(m.searchHits) { hit in
@@ -502,7 +492,7 @@ struct Sidebar: View {
                                                     if let page = o.page { Text("第 \(page) 页").foregroundStyle(.secondary) }
                                                     highlighted(o.before + o.match + o.after, ranges: [NSRange(location: o.before.utf16.count, length: o.match.utf16.count)]).lineLimit(2)
                                                 }.font(.caption).foregroundStyle(.secondary)
-                                            }.buttonStyle(SidebarLinkStyle(selected:m.searchLanding == o)).pageLinkDrag(m.pageLink(hit.item)).padding(.leading,14)
+                                            }.buttonStyle(SidebarLinkStyle(selected:m.searchLanding == o)).pageLinkDrag(hit.owner == nil ? m.pageLink(hit.item) : nil).padding(.leading,14)
                                         }
                                         if hit.occurrences.count > (rowLimits[hit.id] ?? 5) {
                                             Button("显示更多") { rowLimits[hit.id,default:5] += 25 }.buttonStyle(.link).padding(.leading,18)
@@ -524,6 +514,8 @@ struct Sidebar: View {
     }
     @ViewBuilder private var outline: some View {
         row(PageCategory.roadmap.label,.roadmap,.overview)
+        row("我的 Memo",.memo,.doc("memo.md"))
+        Divider().padding(.vertical,7)
         HStack(spacing: 2) {
             Button { if let report = m.snapshot.reports.last { m.go(.doc(report)) } else { m.go(.preliminary) } } label: {
                 HStack {
@@ -586,7 +578,7 @@ struct Sidebar: View {
             }
         }
         Divider().padding(.vertical,7)
-        row("过程日志",.log,.doc("log.md")); row("我的 Memo",.memo,.doc("memo.md"))
+        row("过程日志",.log,.doc("log.md"))
     }
 
     private func highlighted(_ text: String, ranges: [NSRange]) -> Text {
@@ -600,8 +592,10 @@ struct Sidebar: View {
     }
 
     private func searchRow(_ item: ProjectSearchItem, snippet: String?, pinned: Bool, hit: ProjectSearchHit? = nil) -> some View {
-        let core: Bool = { if case .entry(let id) = item.target { return m.snapshot.resolve(id)?.core == true }; return false }()
+        let foreign = hit?.owner != nil
+        let core: Bool = { if !foreign, case .entry(let id) = item.target { return m.snapshot.resolve(id)?.core == true }; return false }()
         let selected: Bool = {
+            if foreign { return false }
             switch item.target {
             case .entry(let id): return m.place == .entry(id)
             case .document(let path): return m.place == .doc(path)
@@ -612,27 +606,81 @@ struct Sidebar: View {
             Button { if let hit { m.openSearchOccurrence(hit,nil) } else { m.openSearchItem(item) } } label: {
                 HStack(alignment: .top, spacing: 6) {
                     VStack(alignment: .leading, spacing: 3) {
+                        if let owner = hit?.owner {
+                            Text(owner.info.stock == nil ? owner.info.title : owner.stockLabel).font(.caption).foregroundStyle(PageCategory.project.color).lineLimit(1)
+                        }
                         (Text(core ? "★ " : "") + highlighted(item.title, ranges: hit?.titleRanges ?? [])).fontWeight(core ? .bold : .regular).lineLimit(2)
                         if let snippet { highlighted(snippet, ranges: hit?.aliasRanges ?? []).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                     }
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())
             }.buttonStyle(SidebarLinkStyle(selected: selected)).help(item.title)
-                .pageLinkDrag(m.pageLink(item))
-            Button {
-                if pinned { m.removeRetainedItem(item) } else { m.retainSearchItems([item]) }
-            } label: { Image(systemName: pinned ? "pin.fill" : "pin") }
-                .buttonStyle(SidebarLinkStyle(fullWidth: false, horizontalInset: 3)).foregroundStyle(pinned ? leaf : .secondary)
-                .help(pinned ? "取消保留" : "保留在左侧")
+                .pageLinkDrag(foreign ? nil : m.pageLink(item))
+            if !foreign {
+                Button {
+                    if pinned { m.removeRetainedItem(item) } else { m.retainSearchItems([item]) }
+                } label: { Image(systemName: pinned ? "pin.fill" : "pin") }
+                    .buttonStyle(SidebarLinkStyle(fullWidth: false, horizontalInset: 3)).foregroundStyle(pinned ? leaf : .secondary)
+                    .help(pinned ? "取消保留" : "保留在左侧")
+            }
         }
         .contextMenu {
-            if case .entry(let id) = item.target, let entry = m.snapshot.resolve(id) {
+            if !foreign, case .entry(let id) = item.target, let entry = m.snapshot.resolve(id) {
                 EntryActions(m: m, entry: entry)
             }
         }
     }
 
 }
+/// Where and how the sidebar searches. The label sums up the current choice.
+struct SearchSettingsMenu: View {
+    @ObservedObject var m: Workspace
+    private enum Scope: Hashable { case project, page, all }
+
+    private var scope: Binding<Scope> {
+        Binding { m.searchAll ? .all : m.searchDocument != nil ? .page : .project } set: { value in
+            if m.searchAll != (value == .all) { m.searchAll = value == .all }
+            let path = value == .page ? m.searchDocument ?? m.currentNotePath : nil
+            if m.searchDocument != path { m.searchDocument = path }
+        }
+    }
+    private func includes(_ key: String) -> Binding<Bool> {
+        Binding { !m.searchOptions.excluded.contains(key) } set: { on in
+            if on { m.searchOptions.excluded.remove(key) } else { m.searchOptions.excluded.insert(key) }
+        }
+    }
+    private var summary: String {
+        let place = m.searchAll ? "全部项目" : m.searchDocument.map { "「" + m.searchTitle(of: $0) + "」" } ?? "当前项目"
+        return place + " · " + m.searchOptions.field.rawValue + (m.searchOptions.strict || !m.searchOptions.excluded.isEmpty ? " · 有筛选" : "")
+    }
+
+    var body: some View {
+        Menu {
+            Picker("搜索范围", selection: scope) {
+                Text("当前项目").tag(Scope.project)
+                if m.currentNotePath != nil || m.searchDocument != nil { Text("当前页面").tag(Scope.page) }
+                Text("全部项目").tag(Scope.all)
+            }.pickerStyle(.inline)
+            Picker("匹配位置", selection: $m.searchOptions.field) {
+                ForEach(ProjectSearchOptions.Field.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.inline)
+            Menu("条目类型") {
+                ForEach(Kind.allCases) { Toggle($0.label, isOn: includes($0.rawValue)) }
+                Toggle("报告与项目文档", isOn: includes(ProjectSearchOptions.documents))
+            }
+            Divider()
+            Toggle("精确短语", isOn: $m.searchOptions.exact)
+            Toggle("区分大小写", isOn: $m.searchOptions.sensitive)
+            Toggle("全词匹配", isOn: $m.searchOptions.whole)
+            Toggle("正则表达式", isOn: $m.searchOptions.isRegex)
+            Divider()
+            Button("恢复默认搜索设置") { scope.wrappedValue = .project; m.searchOptions = ProjectSearchOptions() }
+        } label: {
+            Label { Text(verbatim: summary).lineLimit(1) } icon: { Image(systemName: "slider.horizontal.3") }
+        }.menuStyle(.borderlessButton).font(.callout).foregroundStyle(.secondary).help("搜索设置").accessibilityLabel("搜索设置，" + summary)
+    }
+}
+
 struct LibraryView: View {
     @ObservedObject var m: Workspace
     var body: some View {

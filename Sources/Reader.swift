@@ -20,6 +20,7 @@ struct Reader: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if model.currentNotePath != nil { PageFindBar(find: model.pageFind) }
             ReaderSurface(reader: self, text: bodyText, primary: true)
             if let history = questionHistory, !history.isEmpty {
                 Divider()
@@ -34,7 +35,7 @@ struct Reader: View {
                                         .multilineTextAlignment(.leading).foregroundStyle(leaf)
                                 }.buttonStyle(.plain)
                                 if turnID == turn.id {
-                                    Text(turn.date).font(.caption).foregroundStyle(.secondary)
+                                    Text([turn.date, turn.model].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                                     ReaderSurface(reader: self, text: turn.answer, primary: false)
                                         .frame(minHeight: 210).id(turn.id)
                                 }
@@ -43,7 +44,8 @@ struct Reader: View {
                     }.frame(maxHeight: 310)
                 }.padding(.horizontal, 22).padding(.vertical, 10)
             }
-        }.onChange(of: path) { _, _ in expanded = false; turnID = nil }
+        }.onChange(of: path) { _, _ in expanded = false; turnID = nil; model.pageFind.close() }
+        .onDisappear { if model.pageReader?.window == nil { model.pageFind.close() } }
     }
 }
 
@@ -56,6 +58,7 @@ private struct ReaderSurface: NSViewRepresentable {
         let m = reader.model
         let path = reader.path
         if primary && (reader.allowsEditing || m.currentNotePath == path) { m.noteReader = view }
+        if primary && m.currentNotePath != nil { m.pageReader = view }
         view.present(path: path, body: text, editable: primary && reader.allowsEditing && m.canEditNote(path),
                      extract: primary && reader.extract, primary: primary)
     }
@@ -88,6 +91,8 @@ private struct ReaderSurface: NSViewRepresentable {
     var searchNavigation: UUID?
     var lastHit: SearchOccurrence?
     var searchRange: NSRange?
+    var findRanges: [NSRange] = []
+    var findIndex: Int?
     var persistentScroll = false
     private(set) var animationHoldUntil: TimeInterval = 0
     var scrollSave: Task<Void,Never>?
@@ -203,6 +208,8 @@ private struct ReaderSurface: NSViewRepresentable {
             searchNavigation = nil
             lastHit = nil
             searchRange = nil
+            findRanges = []
+            findIndex = nil
             editID = nil
             blocks.forEach { $0.view.removeFromSuperview() }
             blocks = []
@@ -263,6 +270,10 @@ private struct ReaderSurface: NSViewRepresentable {
         previousFragment = model.headingFragment
         if navigate || replacing {
             showSearch(landing)
+            if replacing && !changedFile && primary {
+                // Publishing during a SwiftUI update is not allowed.
+                DispatchQueue.main.async { [weak self] in if let self { self.model.pageFind.contentsChanged(in: self) } }
+            }
             let target = destination()
             let y = changedFile && primary ? UserDefaults.standard.double(forKey: preferencesKey) : contentView.bounds.minY
             let expectedPath = path
@@ -432,6 +443,7 @@ private struct ReaderSurface: NSViewRepresentable {
         if text.hasMarkedText() { note.autosave?.cancel(); return }
         model.scheduleNoteSave(note)
         finishChange()
+        model.pageFind.contentsChanged(in: self)
     }
     func finishChange() {
         guard let changed = pendingEdit, !applying else { return }

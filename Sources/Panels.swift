@@ -306,7 +306,7 @@ struct SettingsPanel: View {
     @State var detected = ""
     @State private var claudeDesktop: URL?
     @State private var menuLanguage = MenuLanguage.selected
-    private enum SectionID { case general, appearance, research }
+    private enum SectionID { case general, appearance, shortcuts, research }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -314,12 +314,14 @@ struct SettingsPanel: View {
             Picker("Settings", selection: $section) {
                 Text("General").tag(SectionID.general)
                 Text("Appearance").tag(SectionID.appearance)
+                Text("Shortcuts").tag(SectionID.shortcuts)
                 Text("AI Research").tag(SectionID.research)
             }.pickerStyle(.segmented).labelsHidden()
             Form {
                 switch section {
                 case .general: general
                 case .appearance: appearance
+                case .shortcuts: ShortcutSettings()
                 case .research: research
                 }
             }.formStyle(.grouped)
@@ -354,7 +356,6 @@ struct SettingsPanel: View {
                     }.fixedSize()
                 }
             }
-            OverviewShortcutSetting()
         }
     }
 
@@ -383,6 +384,7 @@ struct SettingsPanel: View {
                 test = ""
                 detect()
             }
+            DefaultModelSettings(provider: provider).id(provider)
             if provider == .claude {
                 LabeledContent("Claude Desktop") {
                     Text(claudeDesktop?.path ?? "未检测到桌面应用").lineLimit(2).textSelection(.enabled)

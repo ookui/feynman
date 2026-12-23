@@ -1,49 +1,18 @@
 import SwiftUI
 import AppKit
 
-struct OverviewShortcut {
-    let key: KeyEquivalent
-    let modifiers: EventModifiers
-    init?(_ text: String) {
-        let parts = text.lowercased().split(separator: "+").map { String($0).clean }
-        guard let last = parts.last, last.count == 1, let character = last.first,
-              character.isLetter || character.isNumber else { return nil }
-        var flags: EventModifiers = []
-        for part in parts.dropLast() {
-            switch part {
-            case "cmd", "command", "⌘": flags.insert(.command)
-            case "shift", "⇧": flags.insert(.shift)
-            case "opt", "alt", "option", "⌥": flags.insert(.option)
-            case "ctrl", "control", "⌃": flags.insert(.control)
-            default: return nil
-            }
-        }
-        guard !flags.intersection([.command, .option, .control]).isEmpty else { return nil }
-        key = KeyEquivalent(character)
-        modifiers = flags
-    }
-}
-
-struct OverviewShortcutSetting: View {
-    @AppStorage("overviewShortcut") private var saved = "Cmd+G"
-    @State private var draft = ""
-    var body: some View {
-        HStack {
-            Text("Roadmap 快捷键")
-            TextField("Cmd+G", text: $draft).labelsHidden().frame(width: 130)
-            Button("应用") { saved = draft }.disabled(OverviewShortcut(draft) == nil || draft == saved)
-            Button("恢复默认") { saved = "Cmd+G"; draft = saved }
-        }.onAppear { draft = saved }
-    }
-}
-
 struct MarkdownCommands: Commands {
     @ObservedObject var model: Workspace
-    @AppStorage("overviewShortcut") var overviewKey = "Cmd+G"
+    @ObservedObject var shortcuts = ShortcutStore.shared
     private var editable: Bool { model.currentNotePath.map(model.canEditNote) == true && model.dialog == nil }
     private func item(_ title: LocalizedStringKey, _ id: String, _ key: Character? = nil, _ modifiers: EventModifiers = .command) -> some View {
         Button(title) { model.editorCommand(id) }
             .keyboardShortcut(key.map { KeyboardShortcut(KeyEquivalent($0), modifiers: modifiers) })
+            .disabled(!editable)
+    }
+    private func item(_ shortcut: AppShortcut, _ id: String) -> some View {
+        Button(LocalizedStringKey(shortcut.title)) { model.editorCommand(id) }
+            .keyboardShortcut(shortcuts[shortcut].shortcut)
             .disabled(!editable)
     }
     var body: some Commands {
@@ -54,11 +23,15 @@ struct MarkdownCommands: Commands {
         CommandGroup(after: .pasteboard) {
             Divider()
             item("Edit Markdown", "open")
-            item("Insert Link…", "edit.link", "k")
-            Button("Find in Document…") { model.searchDocument = model.currentNotePath; NotificationCenter.default.post(name: .focusProjectSearch, object: model) }.keyboardShortcut("f")
+            item(.insertLink, "edit.link")
+            Button("Find in Document…") { model.findInPage() }.keyboardShortcut(shortcuts[.findInPage].shortcut)
+                .disabled(model.currentNotePath == nil || model.dialog != nil)
+            Button("Find Next") { model.pageFind.step(1) }.keyboardShortcut(shortcuts[.findNext].shortcut)
+                .disabled(model.currentNotePath == nil || model.dialog != nil)
+            Button("Find Previous") { model.pageFind.step(-1) }.keyboardShortcut(shortcuts[.findPrevious].shortcut)
                 .disabled(model.currentNotePath == nil || model.dialog != nil)
             Button("Search Project") { model.searchDocument = nil; NotificationCenter.default.post(name: .focusProjectSearch, object: model) }
-                .keyboardShortcut("f", modifiers: [.command,.shift]).disabled(model.project == nil || model.dialog != nil)
+                .keyboardShortcut(shortcuts[.searchProject].shortcut).disabled(model.project == nil || model.dialog != nil)
         }
         CommandMenu("Paragraph") {
             ForEach(1...6, id: \.self) { level in
@@ -69,23 +42,23 @@ struct MarkdownCommands: Commands {
             item("Bulleted List","paragraph.bullet")
             item("Numbered List","paragraph.ordered")
             item("Task List","paragraph.task")
-            item("Code Block","paragraph.code","c",[.command,.option])
+            item(.codeBlock,"paragraph.code")
             item("Display Math","paragraph.math")
             item("Mermaid Diagram","paragraph.mermaid")
             item("Table of Contents","paragraph.toc")
         }
         CommandGroup(replacing: .textFormatting) {
             item("Inline Math","format.math")
-            item("Bold","format.bold","b")
-            item("Italic","format.italic","i")
+            item(.bold,"format.bold")
+            item(.italic,"format.italic")
             item("Strikethrough","format.strike")
-            item("Highlight","format.highlight","h",[.command,.shift])
+            item(.highlight,"format.highlight")
             item("Highlight Color…","format.highlight.choose")
             item("Clear Highlight","format.highlight.clear")
-            item("Inline Code","format.code","e")
+            item(.inlineCode,"format.code")
         }
         CommandMenu("Table") {
-            item("Insert Table…","table.insert","t",[.command,.option])
+            item(.insertTable,"table.insert")
             item("Insert Row Above","table.rowAbove")
             item("Insert Row Below","table.rowBelow")
             item("Insert Column Left","table.columnLeft")
@@ -102,7 +75,7 @@ struct MarkdownCommands: Commands {
         }
         CommandGroup(after: .sidebar) {
             Button { model.go(.overview) } label: { Text(model.project?.info.stock == nil ? "Roadmap" : "Company Home") }
-                .keyboardShortcut(OverviewShortcut(overviewKey).map { KeyboardShortcut($0.key, modifiers: $0.modifiers) })
+                .keyboardShortcut(shortcuts[.roadmap].shortcut)
                 .disabled(model.project == nil || model.dialog != nil)
         }
     }

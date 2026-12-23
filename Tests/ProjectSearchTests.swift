@@ -82,6 +82,13 @@ import PDFKit
         try check(index.results("photonics backlog").first?.item.target == .material("project:references/files/transcript.pdf"), "PDF 全文")
         try check(index.results("不存在 Unicorn").isEmpty && index.results(" \n ").isEmpty, "缺词与空输入")
         try check(index.results("ai 资本开支", entriesOnly: true).count == 2, "选择器保留条目范围")
+        var titles = ProjectSearchOptions(); titles.field = .title
+        try check(index.results("出口管制", options: titles).isEmpty && index.results("资本开支", options: titles).allSatisfy { $0.titleMatch && $0.occurrences.isEmpty }, "仅搜索标题")
+        var bodies = ProjectSearchOptions(); bodies.field = .body
+        let bodyHits = index.results("资本开支", options: bodies)
+        try check(!bodyHits.isEmpty && bodyHits.allSatisfy { !$0.titleMatch && $0.titleRanges.isEmpty && $0.item.target != .entry(headline.id) }, "仅搜索正文")
+        var kinds = ProjectSearchOptions(); kinds.excluded = [Kind.concepts.rawValue, ProjectSearchOptions.documents]
+        try check(index.results("资本开支", options: kinds).map(\.item.target) == [.entry(headline.id)], "按条目类型筛选")
         model.openSearchItem(hits[1].item)
         try check(model.searchHits.map(\.id) == hits.map(\.id), "点开命中保留左侧列表")
         model.openSearchOccurrence(hits.first!, nil)
@@ -101,6 +108,14 @@ import PDFKit
         model.open(other)
         try await ready(model)
         try check(model.retainedItems.isEmpty && model.searchIndex.results("光模块").isEmpty, "项目隔离")
+        let everywhere = Workspace(initialRoot: root)
+        everywhere.open(other)
+        everywhere.searchAll = true
+        everywhere.search = "光模块"
+        for _ in 0..<500 where everywhere.indexingOthers || everywhere.searchPending || everywhere.indexing { try await Task.sleep(for: .milliseconds(20)) }
+        guard let foreign = everywhere.searchHits.first, foreign.owner?.id == project.id else { throw Failure("跨项目搜索") }
+        everywhere.openSearchOccurrence(foreign, foreign.occurrences.first)
+        try check(everywhere.project?.id == project.id && everywhere.search == "光模块" && everywhere.searchLanding == foreign.occurrences.first, "打开其他项目的命中并保留关键词")
         let reopened = Workspace()
         reopened.open(project)
         try await ready(reopened)

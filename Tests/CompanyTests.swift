@@ -213,6 +213,7 @@ import AppKit
         #!/bin/zsh
         print -r -- "$@" > "\(bin.path)/args.txt"
         input=$(cat)
+        print -r -- '{"type":"system","subtype":"init","model":"claude-test-model"}'
         print -r -- "$input" > "\(bin.path)/prompt.txt"
         if [[ "$input" == *刷新快照* ]]; then
           print -r -- '{"asOf":"2026-11-27","source":"测试"}' > snapshot.json
@@ -238,6 +239,7 @@ import AppKit
         guard case .aiRun(let id)? = m.dialog, let run = m.aiRun, run.id == id else { throw Failure("运行前未弹出提示词框") }
         try check(run.phase == .draft && run.provider == .claude && run.prompt.contains("刷新快照"), "先弹出可编辑的提示词，不打开终端")
         run.prompt += "\n补充：只更新估值。"
+        run.choice = ModelChoice(model: "opus", effort: "high")
         run.start()
         try await wait(run)
         try check(run.phase == .finished, "批量运行完成：" + run.status)
@@ -246,6 +248,8 @@ import AppKit
         var args = try String(contentsOf: bin.appendingPathComponent("args.txt"), encoding: .utf8)
         let prompt = try String(contentsOf: bin.appendingPathComponent("prompt.txt"), encoding: .utf8)
         try check(args.hasPrefix("-p ") && args.contains("Edit(./**)") && args.contains("--add-dir") && !args.contains("Theses"), "使用 claude -p，只能写公司目录")
+        try check(args.contains("--model opus --effort high") && run.modelLabel == "Claude · claude-test-model · high", "传递所选模型，并记录 CLI 报告的模型")
+        try check(try Files.contents(Files.child(company.url, "log.md"))?.contains(run.title + " · Claude · claude-test-model · high") == true, "过程日志记录模型")
         try check(prompt.contains("只更新估值") && prompt.contains("非交互"), "使用修改后的提示词")
         m.aiRun = nil; m.dialog = nil
 
@@ -260,6 +264,7 @@ import AppKit
         let answered = m.snapshot.resolve(question.id)
         try check(ask.phase == .finished && answered?.body.contains("周转 45 天") == true && answered?.questionHistory.first?.question == "渠道库存是否健康" &&
                   ask.reply == "渠道库存健康，周转 45 天" && ask.destination == .entry(question.id), "回答写入问题与追问记录：" + ask.status)
+        try check(answered?.questionHistory.first?.model == ask.modelLabel && ask.modelLabel.hasPrefix("Claude · claude-test-model"), "问答保存所用模型")
         args = try String(contentsOf: bin.appendingPathComponent("args.txt"), encoding: .utf8)
         try check(!args.contains("Edit(") && !args.contains(",Write"), "问题研究只读，由工作台保存")
         m.aiRun = nil; m.dialog = nil
