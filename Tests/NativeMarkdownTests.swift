@@ -61,6 +61,32 @@ import AppKit
         let emphasis = "前 <mark data-hl=\"org\">12345</mark> 后"
         let recolor = mark(emphasis, (emphasis as NSString).range(of: "23"), "event")
         precondition(recolor == "前 <mark data-hl=\"org\">1</mark><mark data-hl=\"event\">23</mark><mark data-hl=\"org\">45</mark> 后", recolor)
+        // Font substitution between Chinese and Latin text must not split a mark.
+        let mixed = "竞争者分三类。第一类是 Acuitas、Genevant 等老牌 LNP 授权方，它们有专利（FDA approved）。"
+        let phrase = "第一类是 Acuitas、Genevant 等老牌 LNP 授权方"
+        let open = "<mark data-hl=\"person\">"
+        let phraseRange = (mixed as NSString).range(of: phrase)
+        let joined = mixed.replacingOccurrences(of: phrase, with: open + phrase + "</mark>")
+        let split = NSTextStorage(string: mixed)
+        MD.style(split, range: NSRange(location: 0, length: split.length), active: nil, path: "report.md")
+        split.fixAttributes(in: NSRange(location: 0, length: split.length))
+        var fontRuns = 0
+        split.enumerateAttribute(.font, in: phraseRange) { _, _, _ in fontRuns += 1 }
+        precondition(fontRuns > 1, "测试文字没有触发字体替换")
+        let mixedSplice = MD.highlight(split, range: phraseRange, color: "person")!
+        let mixedSaved = (mixed as NSString).replacingCharacters(in: mixedSplice.range, with: mixedSplice.value)
+        precondition(mixedSaved == joined, mixedSaved)
+        precondition(mark(joined, NSRange(location: 0, length: joined.utf16.count), "clear") == mixed)
+        // Marks fragmented by earlier versions are cleared or rejoined as one.
+        let pieces = ["第一类是", " Acuitas", "、", "Genevant ", "等老牌", " LNP ", "授权方"]
+        let broken = mixed.replacingOccurrences(of: phrase, with: pieces.map { open + $0 + "</mark>" }.joined())
+        let brokenStart = (broken as NSString).range(of: "第一类是").location
+        let brokenEnd = NSMaxRange((broken as NSString).range(of: "授权方"))
+        let brokenRange = NSRange(location: brokenStart, length: brokenEnd-brokenStart)
+        precondition(mark(broken, brokenRange, "person") == joined, mark(broken, brokenRange, "person"))
+        precondition(mark(broken, brokenRange, "toggle") == mixed)
+        let legacy = "甲 ==乙 B== 丙"
+        precondition(mark(legacy, (legacy as NSString).range(of: "乙 B"), "person") == legacy)
         let structural = "# 研究\r\n\r\n- [x] **成本**与[利润](feynman:profit)\r\n  - 下一级\r\n\r\n> 跨行 **加粗\r\n> 仍然加粗**。\r\n\r\n| 名称 | 数量 |\r\n| :--- | ---: |\r\n| 公司 | 3 |\r\n\r\n```js\r\nconst x = \"重点\";\r\n```\r\n\r\n[报告][r]\r\n\r\n[r]: https://example.com/report"
         let saved = mark(structural, NSRange(location: 0, length: structural.utf16.count), "project")
         precondition(saved.contains("- [x] **<mark data-hl=\"project\">成本</mark>**"), saved)
