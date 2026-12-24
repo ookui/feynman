@@ -148,6 +148,9 @@ extension Workspace {
 
     @discardableResult func finishInlineNote(reviewed: Bool = false) -> Bool {
         guard let note = inlineNote else { return true }
+        if let reader = noteReader, reader.editID == note.id, !reader.composing {
+            reader.currentCaption?.finishEditing()
+        }
         note.autosave?.cancel()
         guard saveInlineNote(note, reviewed: reviewed) else { return false }
         // A completed autosave may still be indexing when the user switches pages.

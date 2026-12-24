@@ -6,7 +6,7 @@ enum NativeSVGBlock {
     private static let token = try! NSRegularExpression(pattern:
         #"(?s)<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|<(/?)svg(?=[\s/>])(?:[^"'<>]++|"[^"]*"|'[^']*')*>"#)
     private static let layout = try! NSRegularExpression(pattern:
-        #"^(?:\{width=\d+\})?(?:\{align=(?:left|right|center)\})?[ \t]*$"#)
+        #"^(?:\{width=\d+\})?(?:\{align=(?:left|right|center)\})?(?:\#(ImageMetadata.pattern))?[ \t]*$"#)
 
     static func range(in value: String, storage: NSAttributedString, prefix: NSRange) -> NSRange? {
         guard storage.attribute(NativeMarkdown.codeKey, at: prefix.location, effectiveRange: nil) == nil else { return nil }

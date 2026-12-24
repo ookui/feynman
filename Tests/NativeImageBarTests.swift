@@ -81,14 +81,21 @@ import AppKit
         let originalFrames = reader.blocks.map { $0.view.frame }
         let originalSelection = reader.text.selectedRange()
         let first = try await click(0)
-        try check(zip(reader.blocks,originalFrames).allSatisfy {
-            $0.view.frame == $1.offsetBy(dx:0,dy:first.rowHeight)
-        } && reader.text.selectedRange() == originalSelection,"展开改变了正文选区或遗漏后续图文重排")
+        let label = first.media!.imageCaption
+        let extra = label.height
+        var expanded = originalFrames[0].offsetBy(dx:0,dy:first.rowHeight)
+        expanded.size.height += extra
+        try check(label.isEditing && extra > 0 && label.captionField.currentEditor() === window.firstResponder &&
+                  reader.blocks[0].view.frame == expanded &&
+                  reader.blocks[1].view.frame == originalFrames[1].offsetBy(dx:0,dy:first.rowHeight+extra) &&
+                  reader.text.selectedRange() == originalSelection,"单击未聚焦图下标注或未为前后文留出空间")
         try check(first.field.stringValue == external && first.caption.stringValue == "assets/a b.svg", "文件写法或路径丢失")
         try check(model.inlineNote == nil && reader.text.string == body,"单击改变草稿")
         let embedded = try await click(1)
-        try check(reader.blocks[0].view.frame == originalFrames[0] &&
-                  reader.blocks[1].view.frame == originalFrames[1].offsetBy(dx:0,dy:embedded.rowHeight),
+        var second = originalFrames[1].offsetBy(dx:0,dy:embedded.rowHeight)
+        second.size.height += extra
+        try check(!label.isEditing && reader.blocks[0].view.frame == originalFrames[0] &&
+                  reader.blocks[1].view.frame == second,
                   "从上一张图切换后仍有多余空白")
         let planned = embedded.field.stringValue
         try check(first.superview == nil && planned.hasPrefix("![光源](assets/") && !planned.contains("<svg") &&
@@ -132,7 +139,7 @@ import AppKit
         try check(try model.text(note.path).map { Document($0).body } == expected,"保存内容与预览不一致")
         reader.present(path:note.path,body:expected,editable:false)
         let readOnly = try await click(1)
-        try check(!readOnly.field.isEditable && readOnly.field.isSelectable &&
+        try check(readOnly.media?.imageCaption.isEditing == false && !readOnly.field.isEditable && readOnly.field.isSelectable &&
                   readOnly.field.stringValue.contains("assets/光源.svg"),"只读图片未正确显示引用")
         reader.present(path:"memo.md",body:"",editable:true)
         try check(reader.imageReferenceBar == nil && readOnly.superview == nil,"切换笔记后仍显示旧图片引用")

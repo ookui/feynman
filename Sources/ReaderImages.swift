@@ -287,6 +287,14 @@ extension NativeMediaView {
                 try self.moveImage(asset,path:self.path,body:body,start:self.sourceRange.location,raw:self.raw,alt:title)
             }
         }
+        if !source.isVideo {
+            let empty = source.metadata.singleLine.isEmpty
+            add(empty ? "添加标注" : "编辑标注",enabled:editable) { self.imageCaption.beginEditing() }
+            if column != nil {
+                add("平均分配列宽",enabled:editable) { self.reader?.equalizeImageColumns(self) }
+                add("移到下一行",enabled:editable) { self.reader?.moveImage(self,to:self,placement:.below) }
+            }
+        }
         add("编辑源码",enabled:editable && onEditSource != nil) {
             guard self.isEditable, self.model.canEditNote(self.path) else { return }
             self.onEditSource?()
@@ -301,7 +309,7 @@ extension NativeMediaView {
             guard let asset else { return }
             self.uploadImage(asset)
         }
-        if !source.isVideo {
+        if !source.isVideo && column == nil {
             let alignment = submenu("图片对齐")
             for (name, label) in [("left","居左"), ("center","居中"), ("right","居右")] {
                 add(label, to: alignment, enabled: editable) {

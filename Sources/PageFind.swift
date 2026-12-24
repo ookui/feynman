@@ -95,6 +95,15 @@ extension NativeReaderView {
             let visible = NativeMarkdown.projection(storage)
             findRanges = regex.matches(in: visible.text, range: NSRange(location: 0, length: visible.text.utf16.count))
                 .map { visible.sourceRange($0.range) }.filter { $0.length > 0 && NSMaxRange($0) <= storage.length }
+            let captions = blocks.flatMap { block -> [NSRange] in
+                guard let media = block.view as? NativeMediaView, !media.source.metadataSuffix.isEmpty else { return [] }
+                let start = block.range.location + media.source.suffixRange.location + media.source.layoutSuffix.utf16.count
+                return media.imageCaption.find(regex, at: start)
+            }
+            if !captions.isEmpty {
+                findRanges.append(contentsOf: captions)
+                findRanges.sort { $0.location < $1.location }
+            }
         }
         if !findRanges.isEmpty {
             let start = previous ?? text.characterIndexForInsertion(at: text.visibleRect.origin)
@@ -118,11 +127,19 @@ extension NativeReaderView {
 
     private func showFind(scroll: Bool) {
         searchRange = findIndex.map { findRanges[$0] }
+        var captionHit: NSTextField?
+        for block in blocks {
+            if let field = (block.view as? NativeMediaView)?.imageCaption.showMatch(searchRange) { captionHit = field }
+        }
         refreshPassages()
         if scroll || searchRange == nil { paintSearchInTables() }
         if scroll, let searchRange {
             layoutSubtreeIfNeeded()
-            text.scrollRangeToVisible(searchRange)
+            if let captionHit {
+                positionBlocks()
+                layoutSubtreeIfNeeded()
+                captionHit.scrollToVisible(captionHit.bounds.insetBy(dx: 0, dy: -4))
+            } else { text.scrollRangeToVisible(searchRange) }
         }
     }
 }

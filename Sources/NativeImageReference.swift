@@ -31,7 +31,7 @@ extension NativeMediaSource {
     }
 
     @MainActor func proposedImageReference(note: URL, loaded: NativeMediaImage?) -> String? {
-        guard isEmbeddedImage else { return content + suffix }
+        guard isEmbeddedImage else { return content + layoutSuffix }
         guard let file = embeddedFile(loaded) else { return nil }
         let label = String(title.prefix(32)).replacingOccurrences(of: #"[^\p{L}\p{N}_-]+"#, with: "-", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: "-_"))
@@ -59,7 +59,7 @@ extension NativeMediaSource {
     @MainActor func validatedImageReference(_ value: String, model: Workspace, path: String,
                                              loaded: NativeMediaImage?, materialize: Bool = false) throws -> String {
         let candidate = NativeMediaSource(value)
-        guard value.rangeOfCharacter(from: .newlines) == nil,
+        guard value.rangeOfCharacter(from: .newlines) == nil, candidate.metadataSuffix.isEmpty,
               Self.singleImage.firstMatch(in: candidate.content, range: NSRange(location: 0, length: candidate.content.utf16.count)) != nil,
               let src = candidate.src, !src.clean.isEmpty, !candidate.isEmbeddedImage else {
             throw Failure("请输入单张图片的 Markdown 或 <img> 引用。")
@@ -108,6 +108,6 @@ extension NativeMediaSource {
                 throw Failure("在线地址指向了其他文件格式。")
             }
         }
-        return candidate.content + candidate.suffix
+        return candidate.content + candidate.layoutSuffix + metadataSuffix
     }
 }

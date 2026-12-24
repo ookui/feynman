@@ -8,6 +8,9 @@ import UniformTypeIdentifiers
 struct NativeMediaSource {
     let content: String
     let suffix: String
+    let layoutSuffix: String
+    let metadataSuffix: String
+    let metadata: ImageMetadata
     let suffixRange: NSRange
     private let original: String
     let src: String?
@@ -28,7 +31,8 @@ struct NativeMediaSource {
         return ext == "svg" || ext == "svgz"
     }
 
-    private static let layout = try! NSRegularExpression(pattern: #"(?:\{width=([1-9]\d{0,4})\})?(?:\{align=(left|center|right)\})?$"#)
+    private static let layout = try! NSRegularExpression(pattern:
+        #"(?:\{width=([1-9]\d{0,4})\})?(?:\{align=(left|center|right)\})?(\#(ImageMetadata.pattern))?$"#)
     private static let markdown = try! NSRegularExpression(pattern: #"^!\[((?:\\.|[^\]\\])*)\]\(\s*(?:<([^>]+)>|((?:\\.|[^\\\s])+?))(?:\s+[\"'(].*[\"')])?\s*\)$"#)
     private static let attribute = try! NSRegularExpression(pattern: #"(?i)\s(src|alt|width|align)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))"#)
     private static let svgTitle = try! NSRegularExpression(pattern: #"(?i)<title\b[^>]*>([^<]*)</title>"#)
@@ -49,6 +53,9 @@ struct NativeMediaSource {
         let main = NSRange(location:0,length:layout?.range.location ?? full.length)
         content = text.substring(with:main)
         suffix = text.substring(from:main.length)
+        metadataSuffix = group(layout,3) ?? ""
+        metadata = metadataSuffix.isEmpty ? ImageMetadata() : ImageMetadata.decode(metadataSuffix)
+        layoutSuffix = String(suffix.dropLast(metadataSuffix.count))
         let first = (raw as NSString).rangeOfCharacter(from:.whitespacesAndNewlines.inverted).location
         let leading = first == NSNotFound ? 0 : first
         suffixRange = NSRange(location:leading + main.length,
@@ -99,7 +106,10 @@ struct NativeMediaSource {
     func withLayout(width: CGFloat?, alignment: String?) -> String {
         let layout = (width.map { "{width=\(Int(max(1,min(99999,$0.rounded()))))}" } ?? "")
                    + (alignment.map { "{align=\($0)}" } ?? "")
-        return replacingSuffix(layout)
+        return replacingSuffix(layout + metadataSuffix)
+    }
+    func withMetadata(_ new: ImageMetadata) -> String {
+        replacingSuffix(layoutSuffix + new.suffix)
     }
     func replacingSuffix(_ layout: String) -> String {
         (original as NSString).replacingCharacters(in:suffixRange,with:layout)
@@ -262,10 +272,21 @@ final class NativeMediaImage {
     var isEditable = false {
         didSet {
             guard isEditable != oldValue else { return }
-            if !isEditable { endResize() }
+            if !isEditable { endResize(); cancelImageDrag() }
+            configureCaption()
             needsLayout = true
         }
     }
+    var column: ImageColumn? {
+        didSet {
+            guard column != oldValue else { return }
+            hideHandles()
+            needsLayout = true
+        }
+    }
+    var columnWidth: CGFloat { max(1,bounds.width - (column?.left ?? 0) - (column?.right ?? 0)) }
+    let imageCaption = ImageCaptionView()
+    private var imageDrag: ImageRowDrag?
     var onHeightChange: (() -> Void)?
     var onChange: ((String) -> Void)?
     var onEditSource: (() -> Void)?
@@ -307,6 +328,35 @@ final class NativeMediaImage {
         picture.setAccessibilityLabel(source.title)
         addSubview(picture)
         addSubview(status)
+        if !source.isVideo {
+            addSubview(imageCaption)
+            imageCaption.canBeginEditing = { [weak self] in
+                guard let self, self.isEditable, let reader = self.reader, !reader.composing,
+                      reader.editable, !reader.applying, reader.draft?.needsReview != true else { return false }
+                reader.currentCaption?.finishEditing()
+                reader.currentCaption = self.imageCaption
+                if reader.imageReferenceBar?.media !== self { reader.dismissImageReference() }
+                reader.focusedTable = nil
+                reader.setActiveLine(nil)
+                return true
+            }
+            imageCaption.prepareInput = { [weak self] in
+                guard let reader = self?.reader else { return false }
+                return reader.ensureDraft() && reader.draft?.needsReview == false
+            }
+            imageCaption.onHeightChange = { [weak self] in self?.onHeightChange?() }
+            imageCaption.onKeyboardExit = { [weak self] in
+                guard let reader = self?.reader else { return }
+                reader.dismissImageReference()
+                reader.window?.makeFirstResponder(reader.text)
+            }
+            imageCaption.onCommit = { [weak self] caption in
+                guard let self, self.isEditable else { return }
+                let metadata = self.source.metadata.replacingCaption(caption)
+                self.onChange?(self.source.withMetadata(metadata))
+            }
+            configureCaption()
+        }
         do {
             sourceURL = try source.resolve(in:model,path:path)
             if source.isVideo, let url = sourceURL { preparePlayer(url); return }
@@ -398,10 +448,25 @@ final class NativeMediaImage {
         let w = min(max(1,width),proposed ?? source.width ?? natural.width)
         return NSSize(width:w,height:min(50000,max(1,ceil(w * natural.height / natural.width))))
     }
+    private func configureCaption() {
+        guard !source.isVideo else { return }
+        imageCaption.configure(caption:source.metadata.singleLine, editable:isEditable)
+    }
+    func columnPictureHeight(for width: CGFloat) -> CGFloat {
+        max(24, size(for:width,proposed:width).height)
+    }
+    private func singleCaptionWidth(_ width: CGFloat) -> CGFloat {
+        min(width,max(150,size(for:width).width))
+    }
     func height(for width: CGFloat) -> CGFloat {
-        max(24,size(for:width).height)
+        max(24,size(for:width).height) + imageCaption.height
     }
     private func pictureRect(width: CGFloat? = nil) -> NSRect {
+        if let column {
+            let size = size(for:columnWidth, proposed:columnWidth)
+            return NSRect(x:column.left,y:bounds.height - (column.pictureHeight + size.height)/2,
+                          width:size.width,height:size.height)
+        }
         let display = size(for:bounds.width,proposed:width)
         let x: CGFloat
         switch source.alignment {
@@ -417,10 +482,25 @@ final class NativeMediaImage {
         if drag != nil, area != picture.frame { endResize() }
         let changed = picture.frame != area
         picture.frame = area
+        if column != nil {
+            picture.wantsLayer = true
+            picture.layer?.cornerRadius = min(12,min(area.width,area.height) * 0.05)
+            picture.layer?.masksToBounds = true
+        } else if (picture.layer?.cornerRadius ?? 0) > 0 {
+            picture.layer?.cornerRadius = 0
+            picture.layer?.masksToBounds = false
+        }
+        let pictureHeight = column?.pictureHeight ?? max(24,area.height)
+        if !source.isVideo {
+            let w = column == nil ? singleCaptionWidth(bounds.width) : columnWidth
+            let x = min(max(0,area.midX - w/2),max(0,bounds.width - w))
+            let h = imageCaption.height
+            imageCaption.frame = NSRect(x:x,y:bounds.height-pictureHeight-h,width:w,height:h)
+        }
         handles?.frame = area
         if changed || (edgeTracking == nil) != grips.isEmpty { updateTrackingAreas() }
         playerView?.frame = area
-        status.frame = NSRect(x:0,y:max(0,bounds.midY-10),width:bounds.width,height:20)
+        status.frame = NSRect(x:column?.left ?? 0,y:max(0,bounds.height-pictureHeight/2-10),width:columnWidth,height:20)
         window?.invalidateCursorRects(for:self)
         refreshDrawing()
     }
@@ -446,6 +526,7 @@ final class NativeMediaImage {
             }
         }
         if window == nil {
+            cancelImageDrag()
             endResize()
             hideHandles()
             playerView?.player?.pause()
@@ -565,6 +646,7 @@ final class NativeMediaImage {
 
     override func hitTest(_ point:NSPoint) -> NSView? {
         guard let target = super.hitTest(point) else { return nil }
+        if target === imageCaption || target.isDescendant(of:imageCaption) { return target }
         return playerView == nil ? self : target
     }
     override func menu(for event:NSEvent) -> NSMenu? {
@@ -572,7 +654,14 @@ final class NativeMediaImage {
         return imageMenu()
     }
     private var grips: [NSRect] {
-        guard isEditable, loaded != nil else { return [] }
+        guard isEditable else { return [] }
+        if let column {
+            var edges: [NSRect] = []
+            if column.left > 0 { edges.append(NSRect(x:0,y:0,width:column.left+8,height:bounds.height)) }
+            if column.right > 0 { edges.append(NSRect(x:bounds.width-column.right-8,y:0,width:column.right+8,height:bounds.height)) }
+            return edges
+        }
+        guard loaded != nil else { return [] }
         let frame = picture.frame
         let width = frame.width >= 24 ? min(12, frame.width / 3) : frame.width / 4
         let left = NSRect(x:frame.minX,y:frame.minY,width:width,height:frame.height)
@@ -585,20 +674,21 @@ final class NativeMediaImage {
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if edgeTracking?.rect == picture.frame, !grips.isEmpty { return }
+        let frame = column == nil ? picture.frame : bounds
+        if edgeTracking?.rect == frame, !grips.isEmpty { return }
         if let edgeTracking { removeTrackingArea(edgeTracking); self.edgeTracking = nil }
-        guard !grips.isEmpty, !picture.frame.isEmpty else { hideHandles(); return }
-        let area = NSTrackingArea(rect:picture.frame,options:[.mouseEnteredAndExited,.activeInKeyWindow],
+        guard !grips.isEmpty, !frame.isEmpty else { hideHandles(); return }
+        let area = NSTrackingArea(rect:frame,options:[.mouseEnteredAndExited,.activeInKeyWindow],
                                   owner:self,userInfo:nil)
         edgeTracking = area
         addTrackingArea(area)
     }
     override func mouseEntered(with event:NSEvent) {
-        guard event.trackingArea === edgeTracking, drag == nil, !grips.isEmpty else { return }
+        guard event.trackingArea === edgeTracking, drag == nil, imageDrag == nil, !grips.isEmpty else { return }
         hideHandles()
         let bars = MediaResizeHandles(frame:picture.frame)
-        bars.left = source.alignment == "right" || source.alignment == "center"
-        bars.right = source.alignment != "right"
+        bars.left = column.map { $0.left > 0 } ?? (source.alignment == "right" || source.alignment == "center")
+        bars.right = column.map { $0.right > 0 } ?? (source.alignment != "right")
         addSubview(bars)
         handles = bars
     }
@@ -609,11 +699,16 @@ final class NativeMediaImage {
     }
     override func resetCursorRects() {
         super.resetCursorRects()
-        if !source.isVideo { addCursorRect(referenceRect, cursor:.arrow) }
+        if !source.isVideo { addCursorRect(referenceRect, cursor:isEditable ? .openHand : .arrow) }
         for grip in grips { addCursorRect(grip,cursor:.resizeLeftRight) }
     }
-    private var reader: NativeReaderView? { (superview as? NativeNoteText)?.owner }
-    var referenceRect: NSRect { loaded == nil ? bounds : picture.frame }
+    var reader: NativeReaderView? { (superview as? NativeNoteText)?.owner }
+    var referenceRect: NSRect {
+        if let column { return NSRect(x:0,y:bounds.height-column.pictureHeight,width:bounds.width,height:column.pictureHeight) }
+        if loaded != nil { return picture.frame }
+        let h = min(bounds.height, max(24,picture.frame.height))
+        return NSRect(x:0,y:bounds.height-h,width:bounds.width,height:h)
+    }
     enum ImageClick { case ignore, reference, resize, preview }
 
     // A missing image must remain selectable so the user can fix its path.
@@ -633,13 +728,21 @@ final class NativeMediaImage {
     }
     override func mouseDown(with event:NSEvent) {
         endResize()
+        cancelImageDrag()
         let point = convert(event.locationInWindow,from:nil)
         switch imageClick(count:event.clickCount,at:point) {
         case .ignore:
             if event.clickCount == 1 { reader?.dismissImageReference() }
-        case .reference: reader?.showImageReference(for:self, at:point)
+        case .reference:
+            if isEditable, let reader {
+                imageDrag = ImageRowDrag(reader:reader, image:self, event:event, edge:nil)
+            } else { reader?.showImageReference(for:self, at:point) }
         case .preview: preview(1)
         case .resize:
+            if column != nil, let reader {
+                imageDrag = ImageRowDrag(reader:reader, image:self, event:event, edge:point.x < bounds.midX)
+                return
+            }
             let sign: CGFloat = point.x < picture.frame.midX ? -1 : 1
             drag = ResizeDrag(start:event.locationInWindow,width:picture.frame.width,
                               factor:sign * (source.alignment == "center" ? 2 : 1))
@@ -658,6 +761,11 @@ final class NativeMediaImage {
         return min(bounds.width,max(min(24,drag.width),(drag.width + drag.factor * delta).rounded()))
     }
     override func mouseDragged(with event:NSEvent) {
+        if let imageDrag {
+            hideHandles()
+            imageDrag.update(event, thumbnail:picture.image)
+            return
+        }
         guard let width = resizeWidth(at:event.locationInWindow), let drag,
               let container = superview, let image = picture.image ?? loaded?.image else { return }
         let frame = convert(pictureRect(width:width),to:container)
@@ -674,6 +782,10 @@ final class NativeMediaImage {
         }
         NSCursor.resizeLeftRight.set()
     }
+    func cancelImageDrag() {
+        imageDrag?.end()
+        imageDrag = nil
+    }
     private func endResize() {
         guard let drag else { return }
         self.drag = nil
@@ -684,6 +796,11 @@ final class NativeMediaImage {
         refreshDrawing()
     }
     override func mouseUp(with event:NSEvent) {
+        if let gesture = imageDrag {
+            imageDrag = nil
+            gesture.finish(event)
+            return
+        }
         guard let drag, isEditable else { return }
         let width = resizeWidth(at:event.locationInWindow)
         endResize()
@@ -697,10 +814,12 @@ final class NativeMediaImage {
 
     // A layout edit never changes the image bytes, URL or animation timeline.
     func applyLayout(_ value: String, parsed: NativeMediaSource) {
+        cancelImageDrag()
         endResize()
         hideHandles()
         raw = value
         source = parsed
+        configureCaption()
         needsLayout = true
     }
     func preview(_ scale:CGFloat?) {

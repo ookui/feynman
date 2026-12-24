@@ -112,13 +112,15 @@ import AppKit
                 // second click. Dispatch the original double click to the image.
                 if self.isPreviewClick(event), let media = self.media, media.loaded != nil {
                     self.firstClick = nil
+                    media.imageCaption.finishEditing()
                     media.preview(1)
                     return nil
                 }
                 self.firstClick = nil
                 if !self.bounds.contains(self.convert(event.locationInWindow,from:nil)) {
                     if let image = self.media, event.type == .leftMouseDown,
-                       image.referenceRect.contains(image.convert(event.locationInWindow,from:nil)) { return event }
+                       image.referenceRect.contains(image.convert(event.locationInWindow,from:nil)) ||
+                       image.imageCaption.bounds.contains(image.imageCaption.convert(event.locationInWindow,from:nil)) { return event }
                     self.closeBar()
                 }
                 return event
@@ -180,6 +182,9 @@ extension NativeReaderView {
     func dismissImageReference() {
         guard let bar = imageReferenceBar else { return }
         imageReferenceBar = nil
+        if let label = bar.media?.imageCaption, label.isEditing, !label.composing {
+            if applying { label.cancelEditing() } else { label.finishEditing() }
+        }
         if let editor = bar.field.currentEditor(), window?.firstResponder === editor {
             window?.makeFirstResponder(nil)
         }
@@ -192,7 +197,7 @@ extension NativeReaderView {
         }
     }
     func layoutReferenceRow() {
-        let rows = blocks.filter { $0.referenceHeight > 0 || imageReferenceBar?.media === $0.view }
+        let rows = blocks.filter { $0.referenceHeight > 0 || ownsReferenceBar($0) }
         guard !rows.isEmpty else { return }
         storage.beginEditing()
         for block in rows { reserve(block,force:false) }
@@ -209,11 +214,12 @@ extension NativeReaderView {
             let bar = ImageReferenceBar(reader:self,media:media,at:point)
             imageReferenceBar = bar
             text.addSubview(bar)
-            layoutReferenceRow()
         }
-        // For a tall image only reveal the inline field, never scroll its
-        // bottom edge into view and hide the reference again.
-        if let bar = imageReferenceBar, !bar.frame.isEmpty {
+        // The reference stays available above the picture. Only the caption
+        // receives keyboard focus, so typing never replaces a URL.
+        if editable && media.isEditable { media.imageCaption.beginEditing() }
+        layoutReferenceRow()
+        if !media.imageCaption.isEditing, let bar = imageReferenceBar, !bar.frame.isEmpty {
             text.scrollToVisible(bar.frame.insetBy(dx:0,dy:-3))
         }
     }

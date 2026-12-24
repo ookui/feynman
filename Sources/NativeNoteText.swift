@@ -2,6 +2,7 @@ import AppKit
 
 @MainActor final class NativeNoteText: NoteTextView {
     weak var owner: NativeReaderView?
+    private let fileDrop = ImageFileDrop()
     private var linkTracking: NSTrackingArea?
     private var hoveredLink: NSRange?
 
@@ -129,7 +130,7 @@ import AppKit
         } else if hit?.href == nil, isEditable, owner.ensureDraft() {
             if let block = owner.blocks.first(where: { NSLocationInRange(range.location,$0.range) }) {
                 if let table = block.view as? NativeTableView { table.focus(at:range.location-block.range.location) }
-                else { owner.focusText(at:NSMaxRange(block.range)) }
+                else { owner.focusText(at:NSMaxRange(owner.displayRange(of:block))) }
                 return
             }
             owner.draft?.caret = range.location
@@ -193,7 +194,8 @@ import AppKit
                     if let grid = b.view as? NativeTableView {
                         grid.focus(at:max(0,p-b.range.location))
                     } else {
-                        owner.focusText(at: old.location <= p ? min(owner.storage.length,NSMaxRange(b.range)+1) : max(0,b.range.location-1))
+                        let span = owner.displayRange(of:b)
+                        owner.focusText(at: old.location <= p ? min(owner.storage.length,NSMaxRange(span)+1) : max(0,span.location-1))
                     }
                 }
                 return
@@ -214,7 +216,11 @@ import AppKit
     @discardableResult private func replaceSelection(_ value: String) -> Bool {
         guard let owner, selectedRange().length > 0, owner.ensureDraft() else { return false }
         let selection = selectedRange()
-        if value.isEmpty, owner.blocks.contains(where: { $0.range == selection }) {
+        if value.isEmpty, let block = owner.blocks.first(where: { $0.range == selection }) {
+            if block.imageRow != nil, let media = block.view as? NativeMediaView {
+                owner.removeImageColumn(media)
+                return true
+            }
             owner.replace(MarkdownSpacing.removal(of: selection, in: owner.source), with: "")
             return true
         }
@@ -263,16 +269,42 @@ import AppKit
         if !replaceSelection("") { owner.replace(selectedRange(),with:"") }
     }
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if sender.draggingPasteboard.types?.contains(.fileURL) == true { return isEditable ? .copy : [] }
+        fileDrop.end()
+        if sender.draggingPasteboard.types?.contains(.fileURL) == true {
+            guard isEditable else { return [] }
+            fileDrop.begin(sender.draggingPasteboard.pasteboardItems ?? [])
+            if let owner { fileDrop.update(in:owner, at:convert(sender.draggingLocation,from:nil)) }
+            return .copy
+        }
         return super.draggingEntered(sender)
     }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard fileDrop.active else { return super.draggingUpdated(sender) }
+        guard let owner, isEditable else { fileDrop.end(); return [] }
+        fileDrop.update(in:owner, at:convert(sender.draggingLocation,from:nil))
+        return .copy
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        fileDrop.end()
+        super.draggingExited(sender)
+    }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        fileDrop.end()
         guard let owner, isEditable else { return false }
         let board = sender.draggingPasteboard
         if board.availableType(from:[.fileURL,.png,.tiff,.URL]) != nil {
             let point = convert(sender.draggingLocation,from:nil)
+            if let drop = owner.imageDrop(at:point, from:nil),
+               let files = ImageFileDrop.files(board.pasteboardItems ?? []) {
+                return owner.dropImageFiles(files,at:drop)
+            }
             guard owner.ensureDraft() else { return false }
-            owner.focusText(at:characterIndexForInsertion(at:point))
+            var cursor = characterIndexForInsertion(at:point)
+            if let block = owner.blocks.first(where:{ $0.kind == .media && NSLocationInRange(cursor,$0.range) }) {
+                let last = block.imageRow.map { owner.blocks[$0.upperBound-1] } ?? block
+                cursor = NSMaxRange(last.range)
+            }
+            owner.focusText(at:cursor)
             return pasteMarkdown(from:board)
         }
         return super.performDragOperation(sender)
@@ -352,7 +384,8 @@ extension NativeReaderView {
         }
         if let block = blocks.first(where: { NSLocationInRange(pos,$0.range) }) {
             if let grid = block.view as? NativeTableView { grid.focus(at:pos-block.range.location); return }
-            pos = forward ? min(storage.length,NSMaxRange(block.range)+1) : max(0,block.range.location-1)
+            let span = displayRange(of:block)
+            pos = forward ? min(storage.length,NSMaxRange(span)+1) : max(0,span.location-1)
         }
         if ensureDraft() { focusText(at:pos) }
     }

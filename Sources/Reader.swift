@@ -84,6 +84,7 @@ private struct ReaderSurface: NSViewRepresentable {
     var blocks: [NativeNoteBlock] = []
     weak var focusedTable: NativeTableView?
     weak var imageReferenceBar: ImageReferenceBar?
+    weak var currentCaption: ImageCaptionView?
     var marks: [Mark] = []
     var passages: [(NSRange,Mark)] = []
     var previousFocus: Anchor?
@@ -103,7 +104,7 @@ private struct ReaderSurface: NSViewRepresentable {
     var editingSource: Int?
     var lastWidth: CGFloat = 0
     var preferencesKey: String { "scroll." + projectID + "." + path }
-    var composing: Bool { text.hasMarkedText() || focusedTable?.composing == true }
+    var composing: Bool { text.hasMarkedText() || focusedTable?.composing == true || currentCaption?.composing == true }
     var draft: InlineNoteDraft? {
         guard editable, let note = model.inlineNote, note.path == path, note.mode != .title,
               note.project.id == projectID else { return nil }
@@ -368,6 +369,14 @@ private struct ReaderSurface: NSViewRepresentable {
         }
         text.breakUndoCoalescing()
         if redo { edits.redo() } else { edits.undo() }
+        // NSTextView selects the restored Markdown. A hidden row selection
+        // would cover the captions and replace the whole row on the next key.
+        let restored = text.selectedRange()
+        if restored.length > 0, let block = blocks.first(where: {
+            $0.imageRow != nil && NSLocationInRange(restored.location,$0.range)
+        }), NSMaxRange(restored) <= NSMaxRange(displayRange(of:block)) {
+            text.setSelectedRange(NSRange(location:NSMaxRange(displayRange(of:block)),length:0))
+        }
     }
     func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
         guard let replacementString, ensureDraft() else { return false }
@@ -459,6 +468,7 @@ private struct ReaderSurface: NSViewRepresentable {
             let parsed = NativeMediaSource(raw)
             let range = NSRange(location:block.range.location,length:raw.utf16.count)
             if parsed.suffix == suffix, parsed.content == media.source.content,
+               parsed.metadata.row == media.source.metadata.row,
                NSMaxRange(range) <= storage.length, source.substring(with:range).utf8.elementsEqual(raw.utf8),
                NSMaxRange(range) == storage.length || source.character(at:NSMaxRange(range)) == 10 {
                 applying = true
@@ -468,7 +478,7 @@ private struct ReaderSurface: NSViewRepresentable {
                 block.range = range
                 media.applyLayout(raw, parsed:parsed)
                 storage.beginEditing()
-                reserve(block, force:true)
+                reserve(block.imageRow.map { blocks[$0.lowerBound] } ?? block, force:true)
                 storage.endEditing()
                 scheduleBlockLayout(visibleOnly:true)
                 return
