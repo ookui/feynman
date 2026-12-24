@@ -161,6 +161,7 @@ final class NativeMediaImage {
     let image: NSImage
     let svg: Bool
     let animated: Bool
+    private let presentation: NativeMediaSVG.Presentation?
     private static let cache: NSCache<NSString,NativeMediaImage> = {
         let c = NSCache<NSString,NativeMediaImage>()
         c.countLimit = 96
@@ -184,12 +185,15 @@ final class NativeMediaImage {
     }
     func still(at time: Double, size: SVGFrameRenderer.Size) async -> CGImage? {
         if let ready = cachedStill(at:time,size:size) { return ready }
-        guard let drawn = await NativeMediaSVG.still(data,at:time,size:size) else { return nil }
+        guard let presentation, let drawn = await NativeMediaSVG.still(presentation,at:time,size:size) else { return nil }
         Self.stills.setObject(drawn,forKey:stillKey(time,size),cost:drawn.bytesPerRow * drawn.height)
         return drawn
     }
 
-    func makeAnimation() async throws -> NativeMediaSVG { try NativeMediaSVG(data:data) }
+    func makeAnimation() async throws -> NativeMediaSVG {
+        guard let presentation else { throw Failure("无效 SVG 图像。") }
+        return try NativeMediaSVG(prepared:presentation)
+    }
 
     private init(_ bytes: Data) throws {
         // ImageIO may return a source with a nil UTI for an SVG that
@@ -207,9 +211,12 @@ final class NativeMediaImage {
         data = bytes
         let input: Data
         if svg {
-            input = try NativeMediaSVG.presentationData(bytes)
+            let sanitized = try NativeMediaSVG.Presentation(bytes)
+            presentation = sanitized
+            input = sanitized.bytes
             animated = input.range(of:Data("<animate".utf8)) != nil
         } else {
+            presentation = nil
             input = bytes
             animated = false
         }
@@ -263,7 +270,7 @@ final class NativeMediaImage {
         if source.inlineSVG && !result.svg { throw Failure("SVG 格式无效。") }
         if let key {
             let pixels = Double(result.image.size.width) * Double(result.image.size.height)
-            let cost = bytes.count + Int(min(100_000_000,pixels*4))
+            let cost = bytes.count + (result.presentation?.bytes.count ?? 0) + Int(min(100_000_000,pixels*4))
             if cost <= cache.totalCostLimit { cache.setObject(result,forKey:key,cost:cost) }
         }
         return result

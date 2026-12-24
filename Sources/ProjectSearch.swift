@@ -1,5 +1,6 @@
 import Foundation
 import PDFKit
+import NoteCore
 
 /// Tokens retain word and script boundaries. The compact form also matches variations
 /// such as "Open AI", "OpenAI", and "Open-AI".
@@ -170,7 +171,16 @@ struct ProjectSearchHit: Identifiable {
     var id: String { (owner.map { $0.id + "/" } ?? "") + item.id }
 }
 
-private struct IndexedBody {
+/// The mask contains both spellings. A positive result always goes through
+/// the original ICU or compact matcher so ranking and offsets stay unchanged.
+private final class IndexedBody {
+    private let mask: NCSearchMask
+
+    func mayContain(_ groups: [UInt32]) -> Bool {
+        guard !groups.isEmpty else { return true }
+        return withUnsafePointer(to: mask) { nc_search_may_match($0, groups, groups.count) }
+    }
+
     struct Passage { let start: Int; let original: Substring }
     let compact: NSString
     let passages: [Passage]
@@ -201,6 +211,11 @@ private struct IndexedBody {
                 tail = tail[chunk.endIndex...]
             }
         }
+        var mask = NCSearchMask()
+        var source = raw
+        source.withUTF8 { nc_search_add_utf8(&mask, $0.baseAddress, $0.count) }
+        text.withUTF8 { nc_search_add_utf8(&mask, $0.baseAddress, $0.count) }
+        self.mask = mask
         self.passages = passages
         compact = text as NSString
     }
@@ -255,43 +270,88 @@ struct ProjectSearchIndex {
         let bodies: [IndexedBody]
     }
     private struct CachedAttachment {
+        let url: URL
         let modified: Date?
         let size: Int?
+        let changed: Date?
         let bodies: [IndexedBody]
     }
-    private var attachments: [URL: CachedAttachment] = [:]
+    private var attachments: [String: CachedAttachment] = [:]
     private var records: [Record] = []
     private(set) var itemsByKey: [String: ProjectSearchItem] = [:]
 
     init() {}
 
     init(snapshot: Snapshot, root: URL, previous: Self) {
+        let old = Dictionary(previous.records.lazy.map { ($0.item.target, $0) }, uniquingKeysWith: { first, _ in first })
+        // Recheck actual document contents even if sync preserved mtime and size.
+        // Share reads (including missing reports) among anchors and document hits.
+        var documents: [String: Document?] = [:]
+        func document(_ path: String) -> Document? {
+            if let cached = documents[path] { return cached }
+            let parsed = (try? Files.contents(Files.child(root, path))).map(Document.init)
+            documents.updateValue(parsed, forKey: path)
+            return parsed
+        }
+        // Canonically equivalent strings can have different UTF-16 offsets.
+        // Compare contiguous bytes directly, skipping a scan for shared storage.
+        func sameBytes(_ first: String, _ second: String) -> Bool {
+            var lhs = first, rhs = second
+            return lhs.withUTF8 { a in
+                rhs.withUTF8 { b in
+                    guard a.count == b.count else { return false }
+                    guard let l = a.baseAddress, let r = b.baseAddress else { return a.isEmpty }
+                    return l == r || memcmp(l, r, a.count) == 0
+                }
+            }
+        }
+        func body(_ raw: String, path: String, base: Int = 0, reusing previous: IndexedBody?) -> IndexedBody {
+            if let previous, previous.base == base, sameBytes(previous.path, path),
+               sameBytes(previous.raw, raw) { return previous }
+            return IndexedBody(raw, path: path, base: base)
+        }
         func attachment(_ source: String) -> [IndexedBody] {
+            // Separate project paths can point to one physical file. Keep each
+            // path for navigation, and only resolve it once per refresh.
+            if let current = attachments[source] { return current.bodies }
             guard source.hasPrefix("project:"),
                   let url = try? Files.child(root, String(source.dropFirst(8))),
                   ["txt","json","svg","html","htm","md","markdown","mdown","csv","pdf"].contains(url.pathExtension.lowercased()),
-                  let attrs = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]),
+                  let attrs = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey, .attributeModificationDateKey]),
                   attrs.isRegularFile == true else { return [] }
-            if let cached = attachments[url] ?? previous.attachments[url],
-               cached.modified == attrs.contentModificationDate, cached.size == attrs.fileSize {
-                attachments[url] = cached
+            let path = String(source.dropFirst(8)), ext = url.pathExtension.lowercased()
+            if let cached = previous.attachments[source], cached.url == url,
+               cached.modified == attrs.contentModificationDate, cached.size == attrs.fileSize,
+               cached.changed == attrs.attributeModificationDate {
+                attachments[source] = cached
                 return cached.bodies
             }
-            let path = String(source.dropFirst(8)), ext = url.pathExtension.lowercased()
             let bodies: [IndexedBody]
             if ext == "pdf", let pdf = PDFDocument(url: url) {
-                bodies = (0..<pdf.pageCount).compactMap { i in pdf.page(at:i)?.string.map { IndexedBody($0,path:path,page:i+1) } }
+                var pages: [IndexedBody] = []
+                for i in 0..<pdf.pageCount {
+                    if Task.isCancelled { return [] }
+                    if let text = pdf.page(at: i)?.string { pages.append(IndexedBody(text, path: path, page: i + 1)) }
+                }
+                bodies = pages
             } else if let raw = try? Files.contents(url) {
                 let text = ["html","htm"].contains(ext) ? Self.htmlText(raw) :
                     ["md","markdown","mdown"].contains(ext) ? Document(raw).body : raw
                 bodies = [IndexedBody(text,path:path)]
             } else { return [] }
-            attachments[url] = CachedAttachment(modified: attrs.contentModificationDate, size: attrs.fileSize, bodies: bodies)
+            attachments[source] = CachedAttachment(url: url, modified: attrs.contentModificationDate, size: attrs.fileSize,
+                                                   changed: attrs.attributeModificationDate, bodies: bodies)
             return bodies
         }
         func add(_ item: ProjectSearchItem, otherTitles: [String] = [], bodies: [IndexedBody], aliases: [String] = []) {
             let titles = [item.title] + otherTitles
-            records.append(Record(item: item, titleStrings: titles, titles: titles.map(SearchTerms.init), bodies: bodies))
+            let normalized: [SearchTerms]
+            if let cached = old[item.target], cached.titleStrings.elementsEqual(titles, by: sameBytes) {
+                normalized = cached.titles
+            } else {
+                normalized = titles.map(SearchTerms.init)
+            }
+            records.append(Record(item: item, titleStrings: titles, titles: normalized, bodies: bodies))
             itemsByKey[item.id] = item
             for alias in aliases where itemsByKey[alias] == nil { itemsByKey[alias] = item }
         }
@@ -299,15 +359,16 @@ struct ProjectSearchIndex {
             if Task.isCancelled { return }
             let sources = snapshot.sources(for: e)
             let assets = e.kind == .references ? sources : e.assets
-            var bodies = [IndexedBody(e.body, path: e.path)]
+            let previousBodies = old[.entry(e.id)]?.bodies ?? []
+            var bodies = [body(e.body, path: e.path, reusing: previousBodies.first)]
             for anchor in e.anchors {
-                if let url = try? Files.child(root, anchor.report), let raw = try? Files.contents(url),
-                   let r = Document(raw).body.range(of: anchor.quote) {
-                    let source = Document(raw).body
+                if Task.isCancelled { return }
+                let prior = bodies.count < previousBodies.count ? previousBodies[bodies.count] : nil
+                if let source = document(anchor.report)?.body, let r = source.range(of: anchor.quote) {
                     let start = r.lowerBound.utf16Offset(in: source)
-                    bodies.append(IndexedBody(anchor.quote, path: anchor.report, base: start))
+                    bodies.append(body(String(source[r]), path: anchor.report, base: start, reusing: prior))
                 } else {
-                    bodies.append(IndexedBody(anchor.section + "\n" + anchor.quote, path: e.path))
+                    bodies.append(body(anchor.section + "\n" + anchor.quote, path: e.path, reusing: prior))
                 }
             }
             bodies += assets.filter { $0 != "project:" + e.path }.flatMap(attachment)
@@ -317,12 +378,11 @@ struct ProjectSearchIndex {
         }
         for path in snapshot.indexedDocuments {
             if Task.isCancelled { return }
-            guard let raw = try? Files.contents(Files.child(root, path)) else { continue }
-            let doc = Document(raw)
+            guard let doc = document(path) else { continue }
             let label = documentLabel(path)
             let title = !snapshot.isStock && path.hasPrefix("reports/") ? (doc.reportTitle ?? label) : (doc.string("title") ?? doc.heading ?? label)
             add(ProjectSearchItem(target: .document(path), title: title, kind: nil),
-                otherTitles: [label, (path as NSString).lastPathComponent], bodies: [IndexedBody(doc.body,path:path)])
+                otherTitles: [label, (path as NSString).lastPathComponent], bodies: [body(doc.body, path: path, reusing: old[.document(path)]?.bodies.first)])
         }
         for source in snapshot.unlistedMaterials {
             if Task.isCancelled { return }
@@ -351,7 +411,12 @@ struct ProjectSearchIndex {
     }
     func results(_ query: String, entriesOnly: Bool = false, options: ProjectSearchOptions = ProjectSearchOptions(), document: String? = nil) -> [ProjectSearchHit] {
         let needle = SearchTerms(query)
-        guard let regex = options.matcher(options.isRegex || options.exact ? query.clean : query.clean.folding(options: .widthInsensitive, locale: nil)), !needle.compact.isEmpty || options.isRegex else { return [] }
+        let rawQuery = options.isRegex || options.exact ? query.clean : query.clean.folding(options: .widthInsensitive, locale: nil)
+        guard let regex = options.matcher(rawQuery), !needle.compact.isEmpty || options.isRegex else { return [] }
+        // An ICU match may fold case or insert separators. Only literal
+        // ideographs (including all their alternatives) are mandatory here.
+        let required = options.isRegex ? [] : ChineseSearchForms.shared.requiredGroups(rawQuery)
+        let compactRequired = options.strict ? [] : needle.compact.unicodeScalars.flatMap { [$0.value, UInt32.max] }
         var ranked: [(rank: Int, gap: Int, index: Int, hit: ProjectSearchHit)] = []
         // A Latin phrase uses word boundaries. Otherwise the compact fuzzy index
         // also matches "physical ai" inside "metaphysical aid".
@@ -366,11 +431,11 @@ struct ProjectSearchIndex {
             if options.excluded.contains(record.item.kind?.rawValue ?? ProjectSearchOptions.documents) { continue }
             // The page of a reference shows its attachment, whose text has its own path.
             let wholePage = document != nil && record.item.kind == .references && record.bodies.first?.path == document
-            let inScope = record.bodies.filter { document == nil || wholePage || $0.path == document }
+            let inScope = document == nil || wholePage ? record.bodies : record.bodies.filter { $0.path == document }
             if document != nil && inScope.isEmpty { continue }
             let bodies = options.field == .title ? [] : inScope
             let searchesTitle = options.field != .body
-            let occurrences = bodies.flatMap { $0.occurrences(regex) }
+            let occurrences = bodies.flatMap { $0.mayContain(required) ? $0.occurrences(regex) : [] }
             let titleRanges = !searchesTitle ? [] : regex.matches(in: record.item.title, range: NSRange(record.item.title.startIndex..., in: record.item.title))
                 .map(\.range).filter { $0.length > 0 }
             let exactTitle = !titleRanges.isEmpty
@@ -398,7 +463,10 @@ struct ProjectSearchIndex {
                     aliasRanges: alias ? SearchTerms.originalRanges(best.ranges, in: title[...]) : [])))
                 continue
             }
-            var matches = bodies.compactMap { body in needle.match(in: body.compact).map { ($0, body) } }
+            var matches = bodies.compactMap { body -> (SearchTerms.Match, IndexedBody)? in
+                guard body.mayContain(compactRequired) else { return nil }
+                return needle.match(in: body.compact).map { ($0, body) }
+            }
             var partialTitleRanges: [NSRange] = []
             if options.field == .all, let title = record.titles.first, let remaining = needle.remainingTerms(after: title.compact as NSString) {
                 let terms = needle.words.compactMap { word -> NSRange? in
@@ -519,6 +587,17 @@ private struct ChineseSearchForms {
         var result = String(scalars[..<first])
         for scalar in scalars[first...] { result.unicodeScalars.append(representatives[scalar] ?? scalar) }
         return result
+    }
+
+    func requiredGroups(_ text: String) -> [UInt32] {
+        var groups: [UInt32] = []
+        for scalar in text.unicodeScalars where scalar.properties.isIdeographic {
+            if let variants = alternatives[representatives[scalar] ?? scalar] {
+                groups.append(contentsOf: variants.unicodeScalars.map(\.value))
+            } else { groups.append(scalar.value) }
+            groups.append(UInt32.max)
+        }
+        return groups
     }
 
     func literalPattern(_ text: String) -> String {

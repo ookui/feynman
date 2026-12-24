@@ -17,8 +17,8 @@
 <key>UTTypeConformsTo</key><array><string>public.data</string></array>
 <key>UTTypeDescription</key><string>Feynman Page Link</string>
 </dict></array>
-<key>CFBundleVersion</key><string>38</string>
-<key>CFBundleShortVersionString</key><string>3.1.1</string>
+<key>CFBundleVersion</key><string>39</string>
+<key>CFBundleShortVersionString</key><string>3.2.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>

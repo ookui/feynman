@@ -277,13 +277,20 @@ struct Snapshot {
     // Only the current project's latest snapshot retains these results. Hash
     // the bytes we actually read, since sync can preserve size and timestamps.
     private var parsedSources: [String: (digest: SHA256.Digest, links: [String], images: [String])] = [:]
+    private var neighbors: KnowledgeLinks.Neighbors?
     private mutating func indexEntries() {
         let displaced = Set(all.flatMap(\.aliases))
         entries = all.filter { !$0.deleted && !displaced.contains($0.id) }
         entryOffsets.removeAll(keepingCapacity: true)
+        var ambiguous = false
         for (index, entry) in entries.enumerated() {
-            for id in [entry.id] + entry.aliases where entryOffsets[id] == nil { entryOffsets[id] = index }
+            for id in [entry.id] + entry.aliases {
+                if let existing = entryOffsets[id] {
+                    if existing != index { ambiguous = true }
+                } else { entryOffsets[id] = index }
+            }
         }
+        neighbors = ambiguous ? nil : KnowledgeLinks.Neighbors(entries:entries, offsets:entryOffsets)
         hierarchy = EntryHierarchy(entries: entries, offsets: entryOffsets)
         deletedIDs = Set(all.filter(\.deleted).flatMap { [$0.id] + $0.aliases }).subtracting(entryOffsets.keys)
         deletedPaths = Set(all.filter { deletedIDs.contains($0.id) }.flatMap { item in
@@ -291,6 +298,11 @@ struct Snapshot {
         })
     }
     func related(to item: Entry) -> [Entry] {
+        if let neighbors, let i = entryOffsets[item.id], entries[i].id == item.id,
+           entries[i].aliases == item.aliases, entries[i].links == item.links {
+            return neighbors.entries(at:i, in:entries)
+        }
+        // Unsaved edits or ambiguous legacy aliases require the literal link list.
         let outgoing = Set(item.links)
         let identifiers = Set([item.id] + item.aliases)
         return entries.filter { other in

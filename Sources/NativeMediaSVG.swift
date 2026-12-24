@@ -1,4 +1,5 @@
 import AppKit
+import NoteCore
 
 /// Render the common declarative SVG animations found in research notes
 /// without running scripts or loading resources from the document. Each
@@ -97,8 +98,17 @@ actor NativeMediaSVG {
         external.firstMatch(in:value,range:NSRange(location:0,length:(value as NSString).length)) != nil
     }
 
-    init(data: Data) throws {
-        let document = try Self.xml(Self.presentationData(data))
+    // Only this initializer can produce sanitized bytes. A cached image shares
+    // them with its stills and players, each of which owns an independent DOM.
+    struct Presentation: Sendable {
+        let bytes: Data
+        init(_ data: Data) throws { bytes = try NativeMediaSVG.presentationData(data) }
+    }
+
+    init(data: Data) throws { try self.init(prepared: Presentation(data)) }
+
+    init(prepared: Presentation) throws {
+        let document = try Self.xml(prepared.bytes)
         self.document = document
         let nodes = try document.nodes(forXPath:"//*[local-name()='animate' or local-name()='animateTransform' or local-name()='animateMotion']")
         var paths = [String:String]()
@@ -138,8 +148,8 @@ actor NativeMediaSVG {
     #endif
 
     /// One finished picture for an SVG that is static, paused or not yet playing.
-    static func still(_ data:Data, at time:Double, size:SVGFrameRenderer.Size) async -> CGImage? {
-        guard !Task.isCancelled, let drawing = try? NativeMediaSVG(data:data) else { return nil }
+    static func still(_ prepared:Presentation, at time:Double, size:SVGFrameRenderer.Size) async -> CGImage? {
+        guard !Task.isCancelled, let drawing = try? NativeMediaSVG(prepared:prepared) else { return nil }
         return await drawing.render(at:time,size:size).image
     }
 
@@ -164,7 +174,32 @@ actor NativeMediaSVG {
         }
     }
 
+    /// Hold just the current interval, especially for long motion paths.
+    /// Animation samples and the borrowed output are confined to this actor.
+    private final class Interval {
+        private var index = -1
+        private var handle: OpaquePointer?
+        deinit { nc_svg_segment_free(handle) }
+
+        func sample(_ frames: [String], _ i: Int, _ t: Double) -> String {
+            if i != index {
+                nc_svg_segment_free(handle)
+                var a = frames[i], b = frames[i+1]
+                handle = a.withUTF8 { left in b.withUTF8 { right in
+                    nc_svg_segment_create(left.baseAddress,left.count,right.baseAddress,right.count)
+                } }
+                index = i
+            }
+            return withExtendedLifetime(self) {
+                var length = 0
+                guard let handle, let bytes = nc_svg_segment_sample(handle,t,&length) else { return frames[i] }
+                return String(decoding:UnsafeBufferPointer(start:bytes,count:length),as:UTF8.self)
+            }
+        }
+    }
+
     private struct Animation {
+        private let interval = Interval()
         let target: XMLElement
         let attribute: String
         let original: String?
@@ -230,9 +265,13 @@ actor NativeMediaSVG {
             if cycle < 0 || (!running && !freeze) { value = original }
             else {
                 let t = running ? cycle.truncatingRemainder(dividingBy:1) : 1
-                let i = min(frames.count-2,max(0,keyTimes.lastIndex(where:{$0 <= t}) ?? 0))
+                var i = 0, end = frames.count-1
+                while i+1 < end {
+                    let middle = (i+end)/2
+                    if keyTimes[middle] <= t { i = middle } else { end = middle }
+                }
                 let fraction = (t-keyTimes[i])/max(0.000001,keyTimes[i+1]-keyTimes[i])
-                let intermediate = t >= 1 ? frames.last! : (discrete ? frames[i] : Self.interpolate(frames[i],frames[i+1],fraction))
+                let intermediate = t >= 1 ? frames.last! : (discrete ? frames[i] : interval.sample(frames,i,fraction))
                 if let transform {
                     let base = original.map { $0 + " " } ?? ""
                     value = base + transform + "(" + intermediate + ")"
@@ -246,28 +285,6 @@ actor NativeMediaSVG {
                 if let attr = target.attribute(forName:attribute) { attr.stringValue = value }
                 else { target.addAttribute(XMLNode.attribute(withName:attribute,stringValue:value) as! XMLNode) }
             } else { target.removeAttribute(forName:attribute) }
-        }
-
-        private static let number = try! NSRegularExpression(pattern:#"[-+]?(?:\d*\.\d+|\d+\.?\d*)(?:[Ee][-+]?\d+)?"#)
-        private static func interpolate(_ lhs:String,_ rhs:String,_ t:Double) -> String {
-            if lhs == rhs { return lhs }
-            if lhs.hasPrefix("#"), rhs.hasPrefix("#"), lhs.count == 7, rhs.count == 7,
-               let a = Int(lhs.dropFirst(),radix:16), let b = Int(rhs.dropFirst(),radix:16) {
-                return "#" + [16,8,0].map { shift in
-                    String(format:"%02x",Int((Double((a >> shift) & 255)*(1-t)+Double((b >> shift) & 255)*t).rounded()))
-                }.joined()
-            }
-            func positions(_ s:String) -> [NSRange] {
-                number.matches(in:s,range:NSRange(location:0,length:(s as NSString).length)).map(\.range)
-            }
-            let a = positions(lhs), b = positions(rhs)
-            guard a.count == b.count, !a.isEmpty else { return lhs }
-            let result = NSMutableString(string:lhs)
-            for i in a.indices.reversed() {
-                guard let x = Double((lhs as NSString).substring(with:a[i])), let y = Double((rhs as NSString).substring(with:b[i])) else { return lhs }
-                result.replaceCharacters(in:a[i],with:String(x+(y-x)*t))
-            }
-            return result as String
         }
 
         // Sample quadratic/cubic paths once. Time the segments by distance

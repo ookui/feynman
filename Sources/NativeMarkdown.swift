@@ -1,4 +1,5 @@
 import AppKit
+import NoteCore
 
 /// TextKit and the note store both address the unmodified Markdown in UTF-16.
 /// Delimiters are attributed, never removed or replaced with attachment characters.
@@ -15,6 +16,8 @@ enum NativeMarkdown {
     static let markKey = Key("FeynmanHighlight")
     static let tabKey = Key("FeynmanCellBoundary")
     static let breakKey = Key("FeynmanLineBreak")
+    // An unmatched delimiter can style one or more following paragraphs.
+    private static let continuationKey = Key("FeynmanEmphasisContinuation")
     private static let fenceKey = Key("FeynmanCodeFence")
     private static let regular = NSFont.systemFont(ofSize: 14)
     private static let small = NSFont.systemFont(ofSize: 0.01)
@@ -88,22 +91,72 @@ enum NativeMarkdown {
         return NSRange(location: start, length: end - start)
     }
 
+    // Snapshot only the requested UTF-16 units. TextKit may move its mutable
+    // backing store when attributes change, so never retain a borrowed pointer.
+    private static func withUnits(_ text: NSString, _ range: NSRange,
+                                  _ body: (UnsafePointer<UInt16>) -> UInt32) -> UInt32 {
+        guard range.length > 0 else { return 0 }
+        return withUnsafeTemporaryAllocation(of: UInt16.self, capacity: range.length) { units in
+            text.getCharacters(units.baseAddress!, range: range)
+            return body(UnsafePointer(units.baseAddress!))
+        }
+    }
+
+    static func flags(_ text: NSString, in range: NSRange) -> UInt32 {
+        withUnits(text, range) { nc_markdown_flags($0, range.length) }
+    }
+
+    // A split at the end of the replacement also changes the paragraph to
+    // its right. paragraphRange(for:) on the replacement alone excludes it.
+    static func paragraphs(_ text: NSString, touching edit: NSRange) -> NSRange {
+        let end = text.paragraphRange(for: NSRange(location: NSMaxRange(edit), length: 0))
+        let start = text.paragraphRange(for: NSRange(location: edit.location, length: 0)).location
+        return NSRange(location: start, length: NSMaxRange(end) - start)
+    }
+
+    // Follow only an actual open span. Testing for "**" alone would restyle
+    // every remaining row of a dense note on each edit to an inline bold word.
+    private static func continues(_ storage: NSTextStorage, at end: Int) -> Bool {
+        end > 0 && storage.attribute(continuationKey, at: end-1, effectiveRange: nil) != nil
+    }
+    static func emphasisScope(_ storage: NSTextStorage, _ range: NSRange) -> NSRange {
+        let text = storage.mutableString
+        var start = range.location, end = NSMaxRange(range)
+        while continues(storage, at: start) {
+            start = text.lineRange(for: NSRange(location: start-1, length: 0)).location
+        }
+        while end < text.length, continues(storage, at: end) {
+            end = NSMaxRange(text.lineRange(for: NSRange(location: end, length: 0)))
+        }
+        if start == end { return includingBlankLines(range, in: text) }
+        return NSRange(location: start, length: end-start)
+    }
+    static func newlyContinues(_ storage: NSTextStorage, past range: NSRange) -> Bool {
+        let end = NSMaxRange(range)
+        guard end < storage.length, continues(storage, at: end) else { return false }
+        let text = storage.mutableString
+        let next = text.lineRange(for: NSRange(location: end, length: 0))
+        return text.rangeOfCharacter(from: nonBlank, options: [], range: next).location != NSNotFound
+    }
+
     /// A line's trailing newline carries the incoming state for the next incremental pass.
-    static func style(_ storage: NSTextStorage, range: NSRange, active: NSRange?, path: String) {
-        guard range.location != NSNotFound, range.location < storage.length else { return }
+    @discardableResult
+    static func style(_ storage: NSTextStorage, range: NSRange, active: NSRange?, path: String) -> UInt32 {
+        guard range.location != NSNotFound, range.location < storage.length else { return 0 }
         let requested = NSIntersectionRange(range, NSRange(location: 0, length: storage.length))
-        guard requested.length > 0 else { return }
+        guard requested.length > 0 else { return 0 }
         let source = storage.mutableString
         let scope = includingBlankLines(requested, in: source)
+        return withUnits(source, scope) { styleLines(storage, scope: scope, active: active, units: $0) }
+    }
+
+    private static func styleLines(_ storage: NSTextStorage, scope: NSRange, active: NSRange?,
+                                   units: UnsafePointer<UInt16>) -> UInt32 {
+        let source = storage.mutableString
         var open = scope.location > 0 ? storage.attribute(fenceKey, at: scope.location-1, effectiveRange: nil) as? String : nil
         var refs: [String:String] = [:]
-        let full = scope.length == storage.length
-        // Isolate the requested substring. A one-line edit must not materialize a new
-        // Swift String containing the entire note or rebuild its layout.
-        let slice = source.substring(with: scope)
-        let ns = slice as NSString
-        if slice.contains("][") {
-            let text = full ? slice : storage.string
+        if source.range(of: "][", options: .literal, range: scope).location != NSNotFound {
+            let text = storage.string
             let str = text as NSString
             for match in reference.matches(in: text, options: [], range: NSRange(location: 0, length: str.length)) {
                 refs[str.substring(with: match.range(at: 1)).lowercased()] = str.substring(with: match.range(at: 2))
@@ -135,23 +188,31 @@ enum NativeMarkdown {
             }
             blanks.removeAll(keepingCapacity: true)
         }
-        var cursor = 0
-        while cursor < ns.length {
-            var end = 0, contentEnd = 0
-            ns.getLineStart(nil, end: &end, contentsEnd: &contentEnd, for: NSRange(location: cursor, length: 0))
-            let line = NSRange(location: scope.location + cursor, length: end - cursor)
-            let content = NSRange(location: cursor, length: contentEnd - cursor)
-            let editing = active.map { $0.length == 0 ? NSLocationInRange($0.location, line) ||
-                ($0.location == storage.length && NSMaxRange(line) == storage.length && end == contentEnd)
-                : NSIntersectionRange(line, $0).length > 0 } ?? false
-            cursor = end
-            let raw = ns.substring(with: content)
-            if open == nil, raw.allSatisfy({ $0 == " " || $0 == "\t" }) {
+        var cursor = 0, flags: UInt32 = 0
+        while cursor < scope.length {
+            let row = nc_markdown_next(units + cursor, scope.length - cursor)
+            flags |= row.flags
+            let line = NSRange(location: scope.location + cursor, length: row.length)
+            cursor += row.length
+            if open == nil, row.flags & NC_MD_BLANK != 0 {
                 unmatched = nil
                 blanks.append(line)
                 continue
             }
             styleBlanks()
+            defer {
+                if unmatched != nil, row.length > row.content_length {
+                    storage.addAttribute(continuationKey, value: true,
+                                         range: NSRange(location: NSMaxRange(line)-1, length: 1))
+                }
+            }
+            // Body attributes are already present. Plain prose needs no
+            // substring, regular expression matching or paragraph style copy.
+            if open == nil, row.flags & NC_MD_SYNTAX == 0 { continue }
+            let raw = source.substring(with: NSRange(location: line.location, length: row.content_length))
+            let editing = active.map { $0.length == 0 ? NSLocationInRange($0.location, line) ||
+                ($0.location == storage.length && NSMaxRange(line) == storage.length && row.length == row.content_length)
+                : NSIntersectionRange(line, $0).length > 0 } ?? false
             let block = Block(storage: storage, raw: raw, line: line, editing: editing)
             if open != nil || raw.hasPrefix("#") || raw.hasPrefix("|") { unmatched = nil }
             if let token = block.first(fence) {
@@ -172,7 +233,7 @@ enum NativeMarkdown {
                 block.render(refs: refs)
                 // Delimiters can wrap a soft break, including the repeated
                 // quote prefix. Never apply inline styles to the prefix itself.
-                if raw.contains("**") || raw.contains("__") || raw.contains("~~") {
+                if row.flags & NC_MD_EMPHASIS != 0 {
                     for m in block.matches(strongToken) where !block.protected(m.range.location) {
                         let token = block.value(m.range)
                         if let (first, delimiter, opening) = unmatched, token == opening, first.line != line {
@@ -201,6 +262,7 @@ enum NativeMarkdown {
             }
         }
         styleBlanks()
+        return flags
     }
 
     private struct Block {

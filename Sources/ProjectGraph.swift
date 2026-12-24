@@ -19,15 +19,19 @@ struct ProjectGraphData: Codable, Equatable {
     init(projects: [ProjectAt], stocks: [ProjectAt]) {
         nodes = projects.map { Node(path: "topic/" + $0.id, title: $0.info.title, color: PageCategory.project.cssColor, group: "Projects") }
             + stocks.map { Node(path: "stock/" + $0.id, title: $0.info.title, color: PageCategory.stock.cssColor, group: "Stocks") }
-        var links = Set<[Int]>()
+        var links = KnowledgeLinks()
+        var topics = [String:Int]()
+        for (index, project) in projects.enumerated() where topics[project.id] == nil {
+            topics[project.id] = index
+        }
         for (index, stock) in stocks.enumerated() {
             for link in stock.info.stock?.links ?? [] {
-                if let topic = projects.firstIndex(where: { $0.id == link.projectID }) {
-                    links.insert([topic, projects.count + index])
+                if let topic = topics[link.projectID] {
+                    links.append(topic, projects.count + index)
                 }
             }
         }
-        edges = links.sorted { $0.lexicographicallyPrecedes($1) }
+        edges = links.directed(nodes.count)
     }
 
     init(_ snapshot: Snapshot, hidden: Set<String>) {
@@ -62,9 +66,9 @@ struct ProjectGraphData: Codable, Equatable {
         var seen = Set<String>()
         nodes = rows.filter { seen.insert($0.path).inserted }
         let indices = Dictionary(uniqueKeysWithValues: nodes.enumerated().map { ($1.path, $0) })
-        var links = Set<[Int]>()
+        var links = KnowledgeLinks()
         func connect(_ from: String, _ to: String) {
-            if let a = indices[from], let b = indices[to], a != b { links.insert([a,b]) }
+            if let a = indices[from], let b = indices[to], a != b { links.append(a,b) }
         }
         for e in snapshot.entries {
             for id in e.links { if let target = snapshot.resolve(id) { connect(e.path, target.path) } }
@@ -77,7 +81,7 @@ struct ProjectGraphData: Codable, Equatable {
         for (path, images) in snapshot.inlineImages {
             for image in images { connect(path, snapshot.reference(for: image, from: path)?.path ?? image) }
         }
-        edges = links.sorted { $0.lexicographicallyPrecedes($1) }
+        edges = links.directed(nodes.count)
     }
 }
 

@@ -27,6 +27,7 @@ final class SVGFrameRenderer {
     }
 
     private let parts: [[XMLElement]]
+    private let changing: Set<Int>
     private let wrapper: (String,String)?
     private let simplify: Bool
     private var size: Size?
@@ -88,6 +89,9 @@ final class SVGFrameRenderer {
             }
         }
         parts = template == nil ? [] : groups
+        changing = Set(groups.indices.filter { i in
+            groups[i].contains { moving.contains(ObjectIdentifier($0)) }
+        })
         wrapper = template
     }
 
@@ -126,7 +130,9 @@ final class SVGFrameRenderer {
         }
         for (index,nodes) in parts.enumerated() {
             if Task.isCancelled { return nil }
-            let key = nodes.map { $0.xmlString(options:.nodeCompactEmptyElement) }.joined()
+            // Static groups have no animation targets and never need a new XML key.
+            let key = changing.contains(index)
+                ? nodes.map { $0.xmlString(options:.nodeCompactEmptyElement) }.joined() : ""
             if let cached = layers[index], cached.source == key {
                 canvas.draw(cached.image,in:size.bounds)
                 continue

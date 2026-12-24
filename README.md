@@ -134,6 +134,10 @@ HTML 和 HTM 文件在当前页面打开。打开时按需加载独立的 WebKit
 
 ## 本地构建与验证
 
-运行 `./build.sh` 生成签名的 `build/Feynman.app` 和 `build/Feynman-macOS.zip`。需要 Apple 芯片 Mac 和 Swift 命令行工具。构建脚本单独编译和签名 `Contents/PlugIns/HTMLReport.bundle`，并检查主程序没有直接链接 WebKit 或 JavaScriptCore。旧版网页编辑器资源不进入应用包。
+Feynman 和 SimaQ 共用独立的 NoteCore 源码库（ABI 1）。将 NoteCore 与本项目放在同一个父目录中，或将 NOTECORE_DIR 设为库的绝对路径。另一台 Mac 从源码编译也需要这份库。可用 RUSTC 指定编译器路径。构建脚本自动生成并静态链接本次构建使用的库，安装后的应用可单独运行。
+
+普通段落按编辑前后影响的范围重排，跨段格式和块边界保留整页检查。搜索复用原文与位置未变的记录，Rust 先排除不可能命中的候选，最终匹配、高亮、排序及输入法交互仍由原生编辑器处理。关系图和 SVG 使用 NoteCore 进行布局计算和关键帧插值。文件内容、窗口和绘制保持在 Swift 一侧。
+
+运行 `./build.sh` 生成签名的 `build/Feynman.app` 和 `build/Feynman-macOS.zip`。需要 Apple 芯片 Mac、Swift 命令行工具及支持 aarch64-apple-darwin 的 Rust 编译器。构建脚本单独编译和签名 `Contents/PlugIns/HTMLReport.bundle`，并检查主程序没有直接链接 WebKit 或 JavaScriptCore。旧版网页编辑器资源不进入应用包。
 
 运行 `./Tests/native.sh` 编译并执行原生回归，也可以指定测试名，例如 `./Tests/native.sh NativeReaderTests NativeLayoutTests NativeTableTests`。脚本在临时目录编译一次测试模块，测试以临时项目和模拟 CLI 验证自动保存、外部修改冲突、引文、搜索、表格、媒体、图形、项目关系及研究流程。布局测试创建不显示的原生窗口。长文计时只统计文本修改与排版，不计异步媒体解码和显示器合成。

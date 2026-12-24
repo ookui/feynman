@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import NoteCore
 
 struct Mark: Equatable {
     var id: String
@@ -80,7 +81,8 @@ private struct ReaderSurface: NSViewRepresentable {
     var editID: UUID?
     var pendingEdit: NSRange?
     private var pendingMediaLayout: (block: NativeNoteBlock, suffix: NSRange)?
-    var pendingStructural = false
+    private var pendingStructural = false
+    private var previousFlags: UInt32 = 0
     var blocks: [NativeNoteBlock] = []
     weak var focusedTable: NativeTableView?
     weak var imageReferenceBar: ImageReferenceBar?
@@ -277,6 +279,7 @@ private struct ReaderSurface: NSViewRepresentable {
             pendingEdit = nil
             pendingMediaLayout = nil
             pendingStructural = false
+            previousFlags = 0
             styleDocument()
             text.setSelectedRange(NSRange(location: min(storage.length, note?.caret ?? 0), length: 0))
         } else if newSession && note == nil {
@@ -369,22 +372,27 @@ private struct ReaderSurface: NSViewRepresentable {
             let row = line(at: min(range.location, storage.length - 1))
             if range.location == storage.length && !source.substring(with: row).clean.isEmpty { continue }
             if blocks.contains(where: { NSIntersectionRange($0.range, row).length > 0 }) { continue }
-            restyle(row)
+            let scope = NativeMarkdown.emphasisScope(storage, row)
+            if scope != row, blocks.contains(where: { NSIntersectionRange($0.range, scope).length > 0 }) {
+                styleDocument()
+                return
+            }
+            restyle(scope)
         }
         if !blocks.isEmpty { scheduleBlockLayout(visibleOnly: true) }
     }
     func restyle(_ range: NSRange) {
         guard range.length > 0, NSMaxRange(range) <= storage.length else { return }
         storage.beginEditing()
-        NativeMarkdown.style(storage, range: range, active: activeLine, path: path)
-        NativeInlineMath.style(storage, range: range, active: activeLine)
+        let flags = NativeMarkdown.style(storage, range: range, active: activeLine, path: path)
+        if flags & NC_MD_MATH != 0 { NativeInlineMath.style(storage, range: range, active: activeLine) }
         storage.endEditing()
     }
     func styleDocument() {
         storage.beginEditing()
-        NativeMarkdown.style(storage, range: documentRange, active: activeLine, path: path)
-        NativeInlineMath.style(storage, range: documentRange, active: activeLine)
-        rebuildBlocks()
+        let flags = NativeMarkdown.style(storage, range: documentRange, active: activeLine, path: path)
+        if flags & NC_MD_MATH != 0 { NativeInlineMath.style(storage, range: documentRange, active: activeLine) }
+        if !blocks.isEmpty || flags & NC_MD_BLOCK != 0 { rebuildBlocks() }
         storage.endEditing()
         scheduleBlockLayout()
     }
@@ -429,10 +437,6 @@ private struct ReaderSurface: NSViewRepresentable {
                    !(replacementString.first?.isNewline ?? boundary(end)) { return false }
             }
         }
-        if affectedCharRange.length > 0, NSMaxRange(affectedCharRange) <= storage.length {
-            let old = source.substring(with: affectedCharRange)
-            if old.contains("\n") || old.contains("|") || old.contains("<") { pendingStructural = true }
-        }
         return true
     }
     func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
@@ -441,14 +445,25 @@ private struct ReaderSurface: NSViewRepresentable {
         animationHoldUntil = ProcessInfo.processInfo.systemUptime + 0.15
         let oldLength = editedRange.length - delta
         let replacement = source.substring(with: editedRange)
+        let previous = NSRange(location: editedRange.location, length: max(0, oldLength))
+        // Undo and IME commits can bypass shouldChangeText. Read the original
+        // paragraphs before mutating the draft so removed markers count too.
+        if !changingBlock, !pendingStructural, NSMaxRange(previous) <= note.editingSource.length {
+            let oldRows = NativeMarkdown.paragraphs(note.editingSource, touching: previous)
+            previousFlags |= NativeMarkdown.flags(note.editingSource, in: oldRows)
+        }
         if !note.replaceText(start: editedRange.location, length: oldLength, with: replacement) {
             note.text = textStorage.string
+            pendingStructural = true
         }
-        let previous = NSRange(location: editedRange.location, length: max(0, oldLength))
-        pendingEdit = editedRange
+        // Marked text can send several replacements before one finishChange.
+        if let pending = pendingEdit {
+            let start = min(pending.location, editedRange.location)
+            let end = max(NSMaxRange(editedRange), NSMaxRange(pending) + delta)
+            pendingEdit = NSRange(location: start, length: end-start)
+        } else { pendingEdit = editedRange }
         pendingMediaLayout = nil
-        pendingStructural = pendingStructural || replacement.contains("\n") || replacement.contains("|") ||
-            replacement.contains("~~~") || replacement.contains("![") || replacement.contains("<")
+        pendingStructural = pendingStructural || changingBlock
         for block in blocks {
             if previous.length > 0, previous.location <= block.range.location,
                NSMaxRange(previous) >= NSMaxRange(block.range),
@@ -462,6 +477,11 @@ private struct ReaderSurface: NSViewRepresentable {
                previous.location == media.layoutRange.location, previous.length >= media.layoutRange.length,
                NSMaxRange(previous) <= NSMaxRange(block.range) + 1, media.layoutRange.length + delta >= 0 {
                 pendingMediaLayout = (block, NSRange(location:previous.location,length:media.layoutRange.length+delta))
+                pendingStructural = true
+            }
+            // A newline inserted between adjacent image columns changes the
+            // row grouping even though no image source was edited.
+            if previous.location == NSMaxRange(block.range) || NSMaxRange(previous) == block.range.location {
                 pendingStructural = true
             }
             if NSMaxRange(previous) <= block.range.location {
@@ -486,6 +506,8 @@ private struct ReaderSurface: NSViewRepresentable {
     func finishChange() {
         guard let changed = pendingEdit, !applying else { return }
         pendingEdit = nil
+        var flags = previousFlags
+        previousFlags = 0
         // Resizing replaces only the Markdown suffix. Keep the mounted image
         // and its animation, including when undo removes the very first suffix.
         let mediaBlock = pendingMediaLayout
@@ -532,22 +554,26 @@ private struct ReaderSurface: NSViewRepresentable {
             scheduleBlockLayout(visibleOnly: true)
             return
         }
-        let location = min(changed.location, storage.length)
-        let range = source.paragraphRange(for: NSRange(location: location, length: min(changed.length, storage.length - location)))
-        let row = source.substring(with: range)
-        let full = pendingStructural || row.contains("![") || row.hasPrefix("<") || row.hasPrefix("|") ||
-            row.hasPrefix("~~~") || row.hasPrefix("```") || row.hasPrefix("$$")
+        var range = NativeMarkdown.paragraphs(source, touching: changed)
+        if !pendingStructural { flags |= NativeMarkdown.flags(source, in: range) }
+        var full = pendingStructural || flags & (NC_MD_BLOCK | NC_MD_REFERENCE) != 0
+        if !full {
+            range = NativeMarkdown.emphasisScope(storage, range)
+            full = blocks.contains { NSIntersectionRange($0.range, range).length > 0 }
+        }
         pendingStructural = false
         applying = true
         defer { applying = false }
         activeLine = changingBlock ? nil : line(at: text.selectedRange().location)
+        if !full {
+            restyle(range)
+            // A new opening token can reach past the old closing paragraph.
+            full = NativeMarkdown.newlyContinues(storage, past: range)
+        }
         if full {
             styleDocument()
             refreshPassages()
-        } else {
-            restyle(range)
-            if !blocks.isEmpty { scheduleBlockLayout(visibleOnly: true) }
-        }
+        } else if !blocks.isEmpty { scheduleBlockLayout(visibleOnly: true) }
         if let searchRange, NSMaxRange(searchRange) > storage.length { self.searchRange = nil }
     }
     func textView(_ textView: NSTextView, willChangeSelectionFromCharacterRange old: NSRange,

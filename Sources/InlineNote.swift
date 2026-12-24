@@ -11,6 +11,8 @@ import AppKit
     // TextKit offsets are UTF-16. Keep edits in that representation and only
     // materialize a Swift value when a reader, clipboard action or save needs it.
     private let buffer: NSMutableString
+    // Read the pre-edit paragraphs synchronously, including during undo/redo.
+    var editingSource: NSString { buffer }
     private var snapshot: String?
     var text: String {
         get {

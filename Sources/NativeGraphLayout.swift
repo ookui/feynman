@@ -1,4 +1,5 @@
 import Foundation
+import NoteCore
 import CoreGraphics
 
 /// Ordered adjacency keeps the same starting positions when a project is reopened.
@@ -102,9 +103,7 @@ actor NativeGraphLayout {
     private let graph: NativeGraphIndex
     private var groups: [Group]
     private var points: [CGPoint]
-    private var velocity: [CGPoint]
-    private var parent: [Int]
-    private var offset: [CGPoint]
+    private var solver: Solver?
     private var queue = [Int]()
     private var cursor = 0
     private var prepared = false
@@ -115,9 +114,6 @@ actor NativeGraphLayout {
         self.graph = graph
         groups = graph.components.map { Group(members: $0) }
         points = Array(repeating: .zero, count: graph.radius.count)
-        velocity = points
-        offset = points
-        parent = Array(repeating: -1, count: graph.radius.count)
     }
 
     /// Group dense subgraphs by modularity, with stable tie-breaking.
@@ -183,7 +179,7 @@ actor NativeGraphLayout {
         return CGRect(x: a.x, y: a.y, width: b.x-a.x, height: b.y-a.y)
     }
 
-    private func seed(_ k: Int) {
+    private func seed(_ k: Int, nodes: inout [NCGraphNode]) {
         let ids = ordered(groups[k].members)
         groups[k].members = ids
         let body = ids.count > 3 ? ids.filter { graph.neighbors[$0].count > 1 } : ids
@@ -206,9 +202,10 @@ actor NativeGraphLayout {
                     for j in 0..<count {
                         let leaf = leaves[start+j]
                         let angle = bearing + ring*goldenAngle + span*((CGFloat(j)+0.5)/CGFloat(count)-0.5)
-                        offset[leaf] = CGPoint(x: d*cos(angle), y: d*sin(angle))
-                        parent[leaf] = i
-                        points[leaf] = CGPoint(x: base.x+offset[leaf].x, y: base.y+offset[leaf].y)
+                        let offset = CGPoint(x: d*cos(angle), y: d*sin(angle))
+                        nodes[leaf].offset = offset
+                        nodes[leaf].parent = i
+                        points[leaf] = CGPoint(x: base.x+offset.x, y: base.y+offset.y)
                     }
                     start += count; ring += 1
                 }
@@ -274,92 +271,42 @@ actor NativeGraphLayout {
         }
     }
 
-    // Barnes–Hut approximation. Coincident points terminate in a bounded leaf.
-    private struct Cell {
-        let center: CGPoint
-        let size: CGFloat
-        let mass: CGFloat
-        let ids: [Int]
-        let children: [Cell]
-    }
-
-    private func tree(_ ids: [Int], x: CGFloat, y: CGFloat, size: CGFloat) -> Cell {
-        var sum = CGPoint.zero
-        let mass = CGFloat(ids.count)
-        for i in ids { sum.x += points[i].x; sum.y += points[i].y }
-        let center = CGPoint(x: sum.x/mass, y: sum.y/mass)
-        if ids.count <= 4 || size < 0.1 {
-            return Cell(center: center, size: size, mass: mass, ids: ids, children: [])
-        }
-        let half = size/2
-        var buckets = [[Int]](repeating: [], count: 4)
-        for i in ids {
-            let b = (points[i].x >= x+half ? 1 : 0) + (points[i].y >= y+half ? 2 : 0)
-            buckets[b].append(i)
-        }
-        var children = [Cell]()
-        for k in 0..<4 where !buckets[k].isEmpty {
-            children.append(tree(buckets[k], x: x + CGFloat(k%2)*half, y: y + CGFloat(k/2)*half, size: half))
-        }
-        return Cell(center: center, size: size, mass: mass, ids: [], children: children)
-    }
-
-    private func repel(_ i: Int, cell: Cell, force: inout CGPoint) {
-        let p = points[i]
-        let dx = p.x-cell.center.x, dy = p.y-cell.center.y, d2 = dx*dx+dy*dy
-        if cell.size*cell.size < 0.65*d2 {
-            let f = 275*cell.mass/(d2+36)
-            force.x += dx*f; force.y += dy*f
-        } else if !cell.ids.isEmpty {
-            for j in cell.ids where i != j {
-                let x = p.x == points[j].x ? (i > j ? 0.01 : -0.01) : p.x-points[j].x
-                let y = p.y-points[j].y
-                let d = hypot(x,y), overlap = graph.radius[i]+graph.radius[j]+13-d
-                let f = 275/(d*d+36) + max(0,overlap)*0.17/d
-                force.x += x*f; force.y += y*f
+    // Only this actor accesses the handle. The Rust solver owns the velocity
+    // and quadtree storage, while Swift keeps the frame's copy-on-write buffer.
+    private final class Solver {
+        let handle: OpaquePointer
+        init(nodes: [NCGraphNode], neighbors: [Int]) {
+            guard let handle = nc_graph_create(nodes, nodes.count, neighbors, neighbors.count) else {
+                preconditionFailure("Invalid graph adjacency")
             }
-        } else {
-            for c in cell.children { repel(i, cell:c, force:&force) }
+            self.handle = handle
         }
+        deinit { nc_graph_free(handle) }
+    }
+
+    private func prepare() {
+        var nodes = graph.radius.indices.map {
+            NCGraphNode(radius: graph.radius[$0], parent: -1, offset: .zero, degree: graph.neighbors[$0].count)
+        }
+        for k in groups.indices { seed(k, nodes: &nodes) }
+        pack()
+        if !queue.isEmpty {
+            solver = Solver(nodes: nodes, neighbors: graph.neighbors.flatMap { $0 })
+        }
+        prepared = true
     }
 
     private func tick(_ k: Int, pin: Int?) {
-        let g = groups[k], box = bounds(g.members)
-        let root = tree(g.members, x: box.minX, y: box.minY, size: max(1,box.width,box.height)*1.001)
-        for i in g.members {
-            if i == pin { velocity[i] = .zero; continue }
-            let p = points[i], j = parent[i]
-            var a = CGPoint(x:(g.center.x-p.x)*0.017, y:(g.center.y-p.y)*0.017)
-            if j >= 0 {
-                a.x += 0.12*(points[j].x+offset[i].x-p.x)
-                a.y += 0.12*(points[j].y+offset[i].y-p.y)
-            }
-            repel(i, cell:root, force:&a)
-            let strength = 0.16 / max(1,sqrt(CGFloat(graph.neighbors[i].count)))
-            for neighbor in graph.neighbors[i] {
-                let dx = points[neighbor].x-p.x, dy = points[neighbor].y-p.y
-                let distance = hypot(dx,dy), rest = 57 + graph.radius[i] + graph.radius[neighbor]
-                guard distance > 0 else { continue }
-                let f = (distance-rest)*strength/distance
-                a.x += dx*f; a.y += dy*f
-            }
-            velocity[i].x = (velocity[i].x+a.x*g.heat)*0.67
-            velocity[i].y = (velocity[i].y+a.y*g.heat)*0.67
-        }
-        for i in g.members {
-            let v = velocity[i]
-            let factor = 26 / max(26,hypot(v.x,v.y))
-            points[i].x += v.x*factor; points[i].y += v.y*factor
-        }
+        let group = groups[k]
+        let count = points.count
+        let ok = nc_graph_tick(solver!.handle, &points, count, group.members, group.members.count,
+                               group.center, group.heat, pin ?? -1)
+        precondition(ok, "Invalid graph component")
         groups[k].heat *= 0.94
     }
 
     func advance(move: (Int, CGPoint)? = nil, pin: Int? = nil) -> Frame {
-        if !prepared {
-            for k in groups.indices { seed(k) }
-            pack()
-            prepared = true
-        }
+        if !prepared { prepare() }
         if let (i,p) = move, points.indices.contains(i) {
             points[i] = p
             let k = graph.componentOf[i]
