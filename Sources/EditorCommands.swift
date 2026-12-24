@@ -109,3 +109,55 @@ extension Workspace {
         reader.perform(command)
     }
 }
+
+extension NativeReaderView {
+    private static let slashItems: [SlashCommands.Item] = {
+        let titles = [
+            "table.insert": "Insert Table…", "edit.link": "Insert Link…",
+            "paragraph.bullet": "Bulleted List", "paragraph.ordered": "Numbered List",
+            "paragraph.task": "Task List", "paragraph.quote": "Block Quote",
+            "paragraph.code": "Code Block", "paragraph.math": "Display Math",
+            "paragraph.mermaid": "Mermaid Diagram", "paragraph.toc": "Table of Contents"
+        ]
+        return SlashCommands.editorItems { id, key, icon, aliases in
+            let title: String
+            if id.hasPrefix("paragraph.h"), let level = Int(key.dropFirst()) {
+                title = String(format: NSLocalizedString("Heading %lld", comment: ""), Int64(level))
+            } else {
+                title = NSLocalizedString(titles[id] ?? key, comment: "")
+            }
+            return SlashCommands.Item(id, key, icon, aliases, label: title)
+        }
+    }()
+
+    func makeEditorSlash() -> SlashPicker {
+        let picker = SlashPicker(items: Self.slashItems)
+        picker.onClose = { [weak self] in
+            guard let self, let draft = self.draft, self.editID == draft.id, !self.composing else { return }
+            self.model.scheduleNoteSave(draft)
+        }
+        picker.onChoose = { [weak self, weak picker] command in
+            guard let self, self.model.dialog == nil, self.draft != nil,
+                  self.model.noteReader === self, picker?.consume(in: self) == true else { return }
+            self.perform(command)
+        }
+        return picker
+    }
+
+    func refreshEditorSlash() {
+        // AppKit finalizes the selection after textDidChange. Ignore queued work
+        // for a previous page, an undo operation or an interrupted IME session.
+        guard !edits.isUndoing, !edits.isRedoing, !composing, let session = editID else {
+            editorSlash.close()
+            return
+        }
+        guard window?.firstResponder === text,
+              SlashCommands.token(source, at:text.selectedRange()) != nil || editorSlash.visible else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.editID == session, self.draft?.id == session,
+                  self.model.noteReader === self, self.model.dialog == nil else { return }
+            self.editorSlash.refresh(self)
+            if self.editorSlash.visible { self.pauseEditorSave() }
+        }
+    }
+}

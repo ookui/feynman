@@ -132,7 +132,7 @@ enum RunScope: Equatable {
     private var stream = RunStream()
     private var folder: URL?
     private var diagnostics = ""
-    private var generation = UUID()
+    private var generation = EditorWritingRequest()
     private var before: [String: Date] = [:]
     private var turn: ResearchTurn?
 
@@ -259,8 +259,7 @@ enum RunScope: Equatable {
             events = try FileHandle(forReadingFrom: output)
             before = stamps()
             stream = RunStream(); diagnostics = ""; reply = ""; activity = []; changed = []; warnings = []; retained = nil
-            generation = UUID()
-            let token = generation
+            let token = generation.begin()
             let schema = target?.responseSchema.flatMap { Bundle.main.resourceURL?.appendingPathComponent($0) }
             phase = .running
             modelLabel = provider.modelLabel(choice)
@@ -268,13 +267,13 @@ enum RunScope: Equatable {
             process = try ResearchPTY(cli: cli, directory: directory,
                                       arguments: Self.arguments(provider, scope: scope, directory: directory, root: root, answer: answer, schema: schema, choice: choice),
                                       inputFile: input, outputFile: output, cols: 120, rows: 30) { [weak self] bytes in
-                guard let self, self.generation == token else { return }
+                guard let self, self.generation.current == token else { return }
                 self.diagnostics = String((self.diagnostics + String(decoding: bytes, as: UTF8.self)).suffix(2000))
             } ended: { [weak self] code in
                 self?.finish(code, token: token, answer: answer)
             }
             monitor = Task { [weak self] in
-                while let self, !Task.isCancelled, self.generation == token {
+                while let self, !Task.isCancelled, self.generation.current == token {
                     do { try await Task.sleep(for: .milliseconds(300)); try Task.checkCancellation(); self.read() }
                     catch { return }
                 }
@@ -290,7 +289,7 @@ enum RunScope: Equatable {
 
     func cancel() {
         guard running else { return }
-        generation = UUID()
+        generation.cancel()
         process?.stop()
         changed = diff(before, stamps())
         phase = .stopped
@@ -314,13 +313,11 @@ enum RunScope: Equatable {
 
     /// Answers are sometimes wrapped in a Markdown code fence; the app needs the bare JSON.
     static func unfenced(_ text: String) -> String {
-        let value = text.clean
-        guard value.hasPrefix("```"), value.hasSuffix("```"), let newline = value.firstIndex(of: "\n") else { return value }
-        return String(value[value.index(after: newline)..<value.index(value.endIndex, offsetBy: -3)]).clean
+        TextRevision.unfenced(text)
     }
 
     private func finish(_ code: Int32, token: UUID, answer: URL) {
-        guard generation == token, running else { return }
+        guard running, generation.finish(token) else { return }
         read(final: true)
         if provider == .codex, let text = try? Files.contents(answer), !text.clean.isEmpty { reply = text }
         changed = diff(before, stamps())
@@ -390,6 +387,7 @@ enum RunScope: Equatable {
     }
 
     private func release() {
+        generation.cancel()
         monitor?.cancel(); monitor = nil
         try? events?.close(); events = nil
         process = nil

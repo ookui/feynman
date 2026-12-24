@@ -86,61 +86,8 @@ struct PageFindBar: View {
 }
 
 extension NativeReaderView {
-    /// Matches the visible text, so link targets and Markdown markers are not counted.
-    func find(_ query: String, move: Bool) {
-        let previous = findIndex.flatMap { findRanges.indices.contains($0) ? findRanges[$0].location : nil }
-        findRanges = []
-        findIndex = nil
-        if !query.clean.isEmpty, let regex = ProjectSearchOptions.pageMatcher(query) {
-            let visible = NativeMarkdown.projection(storage)
-            findRanges = regex.matches(in: visible.text, range: NSRange(location: 0, length: visible.text.utf16.count))
-                .map { visible.sourceRange($0.range) }.filter { $0.length > 0 && NSMaxRange($0) <= storage.length }
-            let captions = blocks.flatMap { block -> [NSRange] in
-                guard let media = block.view as? NativeMediaView, !media.source.metadataSuffix.isEmpty else { return [] }
-                let start = block.range.location + media.source.suffixRange.location + media.source.layoutSuffix.utf16.count
-                return media.imageCaption.find(regex, at: start)
-            }
-            if !captions.isEmpty {
-                findRanges.append(contentsOf: captions)
-                findRanges.sort { $0.location < $1.location }
-            }
-        }
-        if !findRanges.isEmpty {
-            let start = previous ?? text.characterIndexForInsertion(at: text.visibleRect.origin)
-            findIndex = findRanges.firstIndex { $0.location >= start } ?? 0
-        }
-        showFind(scroll: move)
-    }
-
-    func stepFind(_ offset: Int) {
-        guard !findRanges.isEmpty else { return }
-        let count = findRanges.count
-        findIndex = (((findIndex ?? 0) + offset) % count + count) % count
-        showFind(scroll: true)
-    }
-
-    func clearFind() {
-        findRanges = []
-        findIndex = nil
-        showFind(scroll: false)
-    }
-
-    private func showFind(scroll: Bool) {
-        searchRange = findIndex.map { findRanges[$0] }
-        var captionHit: NSTextField?
-        for block in blocks {
-            if let field = (block.view as? NativeMediaView)?.imageCaption.showMatch(searchRange) { captionHit = field }
-        }
-        refreshPassages()
-        if scroll || searchRange == nil { paintSearchInTables() }
-        if scroll, let searchRange {
-            layoutSubtreeIfNeeded()
-            if let captionHit {
-                positionBlocks()
-                layoutSubtreeIfNeeded()
-                captionHit.scrollToVisible(captionHit.bounds.insetBy(dx: 0, dy: -4))
-            } else { text.scrollRangeToVisible(searchRange) }
-        }
+    func pageMatcher(_ query: String) -> NSRegularExpression? {
+        ProjectSearchOptions.pageMatcher(query)
     }
 }
 

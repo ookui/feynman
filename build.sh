@@ -6,7 +6,7 @@ trap 'rm -rf "$work"' EXIT
 app="$work/Feynman.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 core="${NOTECORE_DIR:-${PWD:h}/NoteCore}"
-if [[ ! -x "$core/build.sh" ]]; then
+if [[ ! -x "$core/build.sh" || ! -f "$core/Editor/NativeReaderView.swift" ]]; then
     print -u2 "Missing NoteCore at $core. Check out NoteCore beside Feynman or set NOTECORE_DIR."
     exit 1
 fi
@@ -16,7 +16,7 @@ older_sdk="${sdk:h}/MacOSX26.5.sdk"
 if [[ -d "$older_sdk" ]]; then sdk="$older_sdk"; fi
 target=arm64-apple-macos14.0
 clang -isysroot "$sdk" -target "$target" -O2 Helpers/FeynmanTTY.c -o "$app/Contents/MacOS/FeynmanTTY"
-swiftc -sdk "$sdk" -swift-version 5 -O -whole-module-optimization -target "$target" -module-cache-path "${TMPDIR:-/tmp}/feynman-swift-modules" -I "$core/include" Sources/*.swift "$work/libnotecore.a" -Xlinker -dead_strip -o "$app/Contents/MacOS/Feynman"
+swiftc -sdk "$sdk" -swift-version 5 -O -whole-module-optimization -target "$target" -module-cache-path "${TMPDIR:-/tmp}/feynman-swift-modules" -D FEYNMAN_HOST -I "$core/include" "$core"/Editor/*.swift Sources/*.swift "$work/libnotecore.a" -Xlinker -dead_strip -o "$app/Contents/MacOS/Feynman"
 codesign --force --sign - "$app/Contents/MacOS/FeynmanTTY"
 Helpers/HTMLReport/build.sh "$app/Contents/PlugIns" "$sdk" "$target"
 cp Info.plist "$app/Contents/"

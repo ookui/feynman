@@ -48,18 +48,9 @@ extension NativeReaderView {
             ]
             layout.addTemporaryAttributes(attrs, forCharacterRange: overlap)
         }
-        for range in findRanges where NSMaxRange(range) <= storage.length {
-            let overlap = NSIntersectionRange(range, scope)
-            if overlap.length > 0 { layout.addTemporaryAttribute(.backgroundColor, value: Self.findColor, forCharacterRange: overlap) }
-        }
-        if let searchRange, searchRange.length > 0, NSMaxRange(searchRange) <= storage.length {
-            let overlap = NSIntersectionRange(searchRange, scope)
-            if overlap.length > 0 {
-                layout.addTemporaryAttribute(.backgroundColor,
-                    value: NSColor(srgbRed: 0.95, green: 0.796, blue: 0.447, alpha: 1), forCharacterRange: overlap)
-            }
-        }
-        text.drawLinkHover()
+        paintPageMatches(in: scope, layout: layout,
+                         match: [.backgroundColor: Self.findColor],
+                         current: [.backgroundColor: NSColor(srgbRed: 0.95, green: 0.796, blue: 0.447, alpha: 1)])
     }
 
     func refreshPassages() {
@@ -84,11 +75,7 @@ extension NativeReaderView {
                 let hit = NSIntersectionRange(range, block.range)
                 guard hit.length > 0 else { return nil }
                 return (NSRange(location: hit.location-block.range.location, length: hit.length), color(for: mark))
-            } + findRanges.compactMap { range in
-                let hit = NSIntersectionRange(range, block.range)
-                guard hit.length > 0 else { return nil }
-                return (NSRange(location: hit.location-block.range.location, length: hit.length), Self.findColor)
-            })
+            } + tableMatches(in: block, color: Self.findColor))
             table.onPassage = { [weak self, weak table] index in
                 guard let self, let table, let current = self.blocks.first(where: { $0.view === table }) else { return false }
                 return self.openPassage(at: current.range.location + index)
@@ -97,20 +84,12 @@ extension NativeReaderView {
         displayPassages()
     }
 
-    /// Never call layout methods from NSTextStorage.didProcessEditing.
     func shiftPassages(_ oldRange: NSRange, by delta: Int) {
-        func adjusted(_ range: NSRange) -> NSRange? {
-            if NSMaxRange(range) <= oldRange.location { return range }
-            if range.location >= NSMaxRange(oldRange) {
-                return NSRange(location: range.location+delta, length: range.length)
+        shiftSearchRanges(oldRange, by: delta) { adjusted in
+            if !passages.isEmpty {
+                passages = passages.compactMap { range, mark in adjusted(range).map { ($0, mark) } }
             }
-            return nil
         }
-        if !passages.isEmpty {
-            passages = passages.compactMap { range, mark in adjusted(range).map { ($0, mark) } }
-        }
-        searchRange = searchRange.flatMap(adjusted)
-        if !findRanges.isEmpty { findRanges = findRanges.compactMap(adjusted) }
     }
 
     func showSearch(_ hit: SearchOccurrence?) {
@@ -129,18 +108,6 @@ extension NativeReaderView {
         }
         paintSearchInTables()
         displayPassages()
-    }
-
-    func paintSearchInTables() {
-        for block in blocks {
-            guard let table = block.view as? NativeTableView else { continue }
-            let target: NSRange? = searchRange.flatMap {
-                let intersection = NSIntersectionRange($0, block.range)
-                guard intersection.length > 0 else { return nil }
-                return NSRange(location: intersection.location-block.range.location, length: intersection.length)
-            }
-            table.highlight(target)
-        }
     }
 
     func destination() -> NSRange? {
