@@ -22,7 +22,7 @@ import CryptoKit
         self.kind = kind
     }
     static let records = try! NSRegularExpression(pattern:
-        #"(?mi)^[ \t]{0,3}(?:(`{3,}|~{3,})([^\n]*)\n[\s\S]*?^[ \t]*(?=(?:`+|~+)[ \t]*$)\1[`~]*[ \t]*$|(<video\b[\s\S]*?</video>|<img\b[^\n]*?>|!\[[^\n]*?\]\([^\n]*\))(?:\{width=\d+\})?(?:\{align=(?:left|right|center)\})?(?:\#(ImageMetadata.pattern))?[ \t]*$|(\$\$[\s\S]*?\$\$)[ \t]*$|([^\n|]*\|[^\n]*\n[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*(?:\n[^\n|]*\|[^\n]*)*)$|((?-i:<svg)(?=[\s/>]))|(<!--[\s\S]*?-->))"#)
+        #"(?mi)^[ \t]{0,3}(?:(`{3,}|~{3,})([^\n]*)\n[\s\S]*?^[ \t]*(?=(?:`+|~+)[ \t]*$)\1[`~]*[ \t]*$|(<video\b[\s\S]*?</video>|<img\b[^\n]*?>|!\[[^\n]*?\]\([^\n]*\))\#(NativeMediaSource.blockSuffixPattern)[ \t]*$|(\$\$[\s\S]*?\$\$)[ \t]*$|([^\n|]*\|[^\n]*\n[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*(?:\n[^\n|]*\|[^\n]*)*)$|((?-i:<svg)(?=[\s/>]))|(<!--[\s\S]*?-->))"#)
 }
 
 extension NativeReaderView {
@@ -272,6 +272,9 @@ extension NativeReaderView {
         guard NSMaxRange(block.range) <= storage.length, block.range.length > 0 else { return }
         let columns = block.imageRow
         if let columns, blocks[columns.lowerBound] !== block { return }
+        if !force, let drag = resizingImage, drag.leader === block, drag.size != nil {
+            return // never write a transient size into the paragraph style
+        }
         let width = blockWidth(block)
         let height: CGFloat
         if let columns { height = measureImageRow(columns, width:width) }
@@ -339,7 +342,7 @@ extension NativeReaderView {
             }
             guard !self.blocks.isEmpty else { return }
             self.positionBlocks(visibleOnly: !all)
-            if !all {
+            if !all && self.resizingImage == nil {
                 self.deferredBlocks = Task { [weak self] in
                     do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
                     self?.deferredBlocks = nil
@@ -362,15 +365,18 @@ extension NativeReaderView {
         // Asking TextKit for the last figure forces layout through the end of
         // the note. While typing, cover both newly visible and outgoing blocks.
         let viewport = contentView.documentVisibleRect.insetBy(dx: 0, dy: -160)
+        let drag = resizingImage
+        let shift = drag?.offset ?? 0
         var visible: NSRange?
         if visibleOnly, let container = text.textContainer {
-            let rect = viewport.offsetBy(dx: -origin.x, dy: -origin.y)
+            let covered = shift < 0 ? viewport.union(viewport.offsetBy(dx:0,dy:-shift)) : viewport
+            let rect = covered.offsetBy(dx: -origin.x, dy: -origin.y)
             let glyphs = layout.glyphRange(forBoundingRect: rect, in: container)
             visible = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         }
         for block in blocks where block.range.location < storage.length {
             if let columns = block.imageRow, blocks[columns.lowerBound] !== block { continue }
-            if let visible {
+            if let visible, block !== drag?.leader {
                 let span = displayRange(of:block)
                 if NSIntersectionRange(span,visible).length == 0,
                    !block.view.frame.intersects(viewport),
@@ -381,7 +387,15 @@ extension NativeReaderView {
             guard index < layout.numberOfGlyphs else { continue }
             let line = layout.lineFragmentRect(forGlyphAt:index, effectiveRange:nil)
             let x = floor((text.bounds.width - block.width)/2)
-            let y = floor(origin.y+line.minY+4)
+            var y = floor(origin.y+line.minY+4)
+            var height = block.height - block.referenceHeight
+            if let drag, let leader = drag.leader {
+                if block === leader {
+                    drag.top = y + block.referenceHeight
+                    height += shift
+                    drag.bottom = drag.top + height
+                } else if block.range.location > leader.range.location { y += shift }
+            }
             if let bar = imageReferenceBar, block.referenceHeight > 0, ownsReferenceBar(block) {
                 let row = NSRect(x:x, y:y, width:block.width, height:block.referenceHeight)
                 if bar.frame != row { bar.frame = row }
@@ -394,7 +408,7 @@ extension NativeReaderView {
                 continue
             }
             let frame = NSRect(x:x, y:y+block.referenceHeight,
-                               width:block.width, height:block.height-block.referenceHeight)
+                               width:block.width, height:height)
             if frame != block.view.frame { block.view.frame = frame }
         }
     }

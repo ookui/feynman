@@ -9,6 +9,43 @@ struct ImageColumn: Equatable {
     static let gap: CGFloat = 14
     static let minimum: CGFloat = 86
 
+    /// Keep the weight of this physical line constant when other columns wrap.
+    /// A corner on the outside of a row shares space with its inside neighbor.
+    struct Resize {
+        let other: Int
+        private let index: Int
+        private let widths: [CGFloat]
+        private let base: [Double]
+        private let scale: Double
+
+        @MainActor init?(_ images: [NativeMediaView], index: Int, left: Bool) {
+            let line = images.indices.filter { images[$0].frame.minY == images[index].frame.minY }
+            guard line.count > 1 else { return nil }
+            self.index = index
+            let preferred = index + (left ? -1 : 1)
+            other = line.contains(preferred) ? preferred : index + (left ? 1 : -1)
+            guard line.contains(other) else { return nil }
+            let widths = images.map { $0.columnWidth }
+            var weights = images.map { $0.source.metadata.weight }
+            let scale = line.reduce(0.0) { $0 + weights[$1] } / Double(line.reduce(CGFloat.zero) { $0 + widths[$1] })
+            guard scale.isFinite && scale > 0 else { return nil }
+            for i in line { weights[i] = Double(widths[i]) * scale }
+            self.widths = widths
+            self.scale = scale
+            base = weights
+        }
+
+        func width(changingBy delta:CGFloat) -> CGFloat {
+            min(widths[index]+widths[other]-minimum, max(minimum,widths[index]+delta))
+        }
+        func weights(for width:CGFloat) -> [Double] {
+            var result = base
+            result[index] = Double(width) * scale
+            result[other] = Double(widths[other]+widths[index]-width) * scale
+            return result
+        }
+    }
+
     static func widths(_ weights: [Double], available: CGFloat) -> [CGFloat] {
         // Pin small columns at the minimum, then share the remaining width
         // proportionally. Never rewrite the saved ratios on window resize.
@@ -59,19 +96,24 @@ extension NativeReaderView {
 
     func measureImageRow(_ row: Range<Int>, width: CGFloat) -> CGFloat {
         let gap = ImageColumn.gap
+        let preview = resizingImage.flatMap { $0.leader === blocks[row.lowerBound] ? $0.weights : nil }
         let count = max(1, Int((width + gap) / (110 + gap)))
         var top: CGFloat = 0
         for start in stride(from:row.lowerBound, to:row.upperBound, by:count) {
             let line = start..<min(start+count,row.upperBound)
             let media = blocks[line].map { $0.view as! NativeMediaView }
-            let widths = ImageColumn.widths(media.map { $0.source.metadata.weight }, available:width)
+            let weights: [Double]
+            if let preview, preview.count == row.count {
+                weights = line.map { preview[$0-row.lowerBound] }
+            } else { weights = media.map { $0.source.metadata.weight } }
+            let widths = ImageColumn.widths(weights,available:width)
             var x: CGFloat = 0
             var height: CGFloat = 0
             var columns: [NSRect] = []
             for (i, image) in media.enumerated() {
                 let w = (x + widths[i]).rounded() - x.rounded()
                 columns.append(NSRect(x:x.rounded(), y:top, width:w, height:0))
-                height = max(height, image.columnPictureHeight(for:w))
+                height = max(height, image.columnPictureHeight(for:w,solo:media.count == 1))
                 x += widths[i] + gap
             }
             var bottom = top
@@ -129,25 +171,5 @@ extension NativeReaderView {
     func equalizeImageColumns(_ image: NativeMediaView) {
         guard let row = rowItems(for:image) else { return }
         applyRowEdit(ImageRowEdit.weights(in:source,row:row.items,values:Array(repeating:1,count:row.items.count)))
-    }
-    func resizeImageColumns(_ image: NativeMediaView, leftEdge: Bool, delta: CGFloat) {
-        guard let row = rowItems(for:image), let position = blocks.firstIndex(where: { $0.view === image }),
-              let group = blocks[position].imageRow else { return }
-        let left = row.index - (leftEdge ? 1 : 0)
-        guard left >= 0, left+1 < group.count, delta != 0 else { return }
-        let images = blocks[group].map { $0.view as! NativeMediaView }
-        let a = images[left], b = images[left+1]
-        guard a.column?.right ?? 0 > 0, b.column?.left ?? 0 > 0 else { return }
-        let widths = images.map { Double($0.columnWidth) }
-        var weights = row.items.map { $0.source.metadata.weight }
-        // Preserve the total weight of a wrapped line, including when some
-        // of its saved proportions were narrower than the minimum.
-        let line = images.indices.filter { images[$0].frame.minY == a.frame.minY }
-        let scale = line.reduce(0.0) { $0+weights[$1] } / line.reduce(0.0) { $0+widths[$1] }
-        for i in line { weights[i] = widths[i] * scale }
-        let movement = min(b.columnWidth - ImageColumn.minimum, max(ImageColumn.minimum - a.columnWidth, delta))
-        weights[left] += Double(movement) * scale
-        weights[left+1] -= Double(movement) * scale
-        applyRowEdit(ImageRowEdit.weights(in:source,row:row.items,values:weights))
     }
 }

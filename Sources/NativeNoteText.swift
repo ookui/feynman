@@ -95,8 +95,27 @@ import AppKit
         if event.trackingArea === linkTracking { clearLinkHover() }
     }
     override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        NativeInlineMath.draw(in:self,dirtyRect:dirtyRect)
+        guard let drag = owner?.resizingImage, drag.offset != 0 else {
+            drawText(in:dirtyRect)
+            return
+        }
+        // Image rows occupy entire paragraphs, so neither the line breaks nor
+        // the glyphs below a live resize change. Reuse them at their new y.
+        func segment(_ start: CGFloat, _ end: CGFloat, dy: CGFloat) {
+            guard end > start else { return }
+            let area = NSRect(x:dirtyRect.minX,y:start,width:dirtyRect.width,height:end-start)
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            area.clip()
+            NSGraphicsContext.current?.cgContext.translateBy(x:0,y:dy)
+            drawText(in:area.offsetBy(dx:0,dy:-dy))
+        }
+        segment(dirtyRect.minY,min(dirtyRect.maxY,drag.top),dy:0)
+        segment(max(dirtyRect.minY,drag.bottom),dirtyRect.maxY,dy:drag.offset)
+    }
+    private func drawText(in rect: NSRect) {
+        super.draw(rect)
+        NativeInlineMath.draw(in:self,dirtyRect:rect)
     }
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)

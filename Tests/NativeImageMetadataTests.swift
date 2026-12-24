@@ -12,18 +12,23 @@ import AppKit
         let markdown = #"![原图](<assets/a b.svg> "原始标题")"#
         let html = #"<img alt="原图" src="assets/a b.svg">"#
         let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='80'>\n<title>原图</title>\n</svg>"
-        let layout = "{width=210}{align=center}"
-        for image in [markdown, html, svg] {
+        let proportional = "{width=210}{align=center}"
+        let layout = "{width=210}{height=135}{align=center}"
+        func verify(_ image: String, layout: String, height: CGFloat?) {
             let original = "  " + image + layout + "  "
             let raw = NativeMediaSource(original).withMetadata(meta)
             let source = NativeMediaSource(raw)
             precondition(source.content == image && source.title == "原图" && source.metadata == meta)
             precondition(source.suffix == layout + meta.suffix)
-            precondition(source.width == 210 && source.alignment == "center")
+            precondition(source.width == 210 && source.height == height && source.alignment == "center")
             precondition(source.replacingSuffix(source.suffix) == raw)
             precondition(source.withMetadata(ImageMetadata()) == original)
+            precondition(source.withLayout(width: 210, height: height, alignment: "center") == raw)
+            precondition(source.withLayout(width: nil, height: 135, alignment: nil) == "  " + image + meta.suffix + "  ")
+            let captioned = NativeMediaSource(source.withMetadata(meta.replacingCaption("换图注")))
+            precondition(captioned.layoutSuffix == layout && captioned.metadata.row == row)
             let resized = NativeMediaSource(source.withLayout(width: 140, alignment: "left"))
-            precondition(resized.metadata == meta && resized.content == image && resized.width == 140)
+            precondition(resized.metadata == meta && resized.content == image && resized.width == 140 && resized.height == nil)
             if let range = source.srcRange {
                 precondition((raw as NSString).substring(with: range) == "assets/a b.svg")
             }
@@ -35,6 +40,17 @@ import AppKit
                 let range = NSRange(location: 0, length: raw.utf16.count)
                 precondition(NativeNoteBlock.records.firstMatch(in: raw, range: range)?.range == range)
             }
+        }
+        for image in [markdown, html, svg] {
+            verify(image, layout: proportional, height: nil)
+            verify(image, layout: layout, height: 135)
+        }
+        let htmlSize = NativeMediaSource("<img src='a.png' width='80' height='60' align='left'>")
+        precondition(htmlSize.width == 80 && htmlSize.height == nil && htmlSize.alignment == "left")
+        for invalid in ["{height=20}", "{width=45}{height=0}", "{width=45}{height=100000}"] {
+            let raw = markdown + invalid
+            precondition(NativeMediaSource(raw).height == nil)
+            precondition(NativeNoteBlock.records.firstMatch(in: raw, range: NSRange(location: 0, length: raw.utf16.count)) == nil)
         }
         let captionOnly = ImageMetadata(caption: "说明 👨‍👩‍👧‍👦")
         precondition(NativeMediaSource(markdown + captionOnly.suffix).metadata == captionOnly)
@@ -65,6 +81,22 @@ import AppKit
         let newReference = "![改名](https://example.org/photo.jpg)"
         let edited = try file.validatedImageReference(newReference, model: model, path: path, loaded: nil)
         precondition(edited == newReference + meta.suffix)
-        print("通过图片行与图注往返、特殊字符、原图尺寸、切换引用及 SVG 另存检查")
+        let view = NativeMediaView(raw: saved, model: model, path: path)
+        view.isEditable = true
+        var changed: String?
+        view.onChange = { changed = $0 }
+        let alignment = view.imageMenu().item(withTitle: "图片对齐")!.submenu!
+        alignment.performActionForItem(at: alignment.indexOfItem(withTitle: "居右"))
+        precondition(changed == file.content + "{width=210}{height=135}{align=right}" + meta.suffix)
+        for column: ImageColumn? in [nil, ImageColumn(left: 0, right: 7, pictureHeight: 135)] {
+            view.column = column
+            changed = nil
+            let menu = view.imageMenu()
+            menu.performActionForItem(at: menu.indexOfItem(withTitle: "恢复原始比例"))
+            precondition(changed == file.content + proportional + meta.suffix)
+        }
+        view.applyLayout(changed!, parsed: NativeMediaSource(changed!))
+        precondition(view.imageMenu().item(withTitle: "恢复原始比例") == nil)
+        print("通过图片宽高与图注往返、原始比例恢复、切换引用及 SVG 另存检查")
     }
 }

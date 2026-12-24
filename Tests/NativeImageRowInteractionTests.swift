@@ -91,7 +91,7 @@ import AppKit
             let index = reader.source.range(of:"后文").location
             let line = layout.lineFragmentRect(forGlyphAt:layout.glyphIndexForCharacter(at:index),effectiveRange:nil)
             let bottom = images.map { $0.frame.maxY }.max()!
-            let gap = reader.text.textContainerOrigin.y + line.minY - bottom
+            let gap = reader.text.textContainerOrigin.y + line.minY + (reader.resizingImage?.offset ?? 0) - bottom
             try check(gap >= 0 && gap < 30, "下文被遮挡或间距过大 \(gap)")
         }
         reader.present(path:note.path,body:body,editable:true)
@@ -180,6 +180,60 @@ import AppKit
         try check(reader.text.string == labeled && detail.captionField.stringValue == marks[0],"Esc 未还原标注")
         let widths = media().map { $0.columnWidth }
         let divider = point(media()[0],0.994)
+        // These three SVGs are square. Check the actual pictures and the text
+        // below them before mouse-up, independently of any resize overlay.
+        func pictures() throws -> [NSImageView] {
+            let views = media().compactMap { $0.subviews.compactMap { $0 as? NSImageView }.first }
+            try check(views.count == 3 && views.allSatisfy { !$0.isHidden && $0.image != nil },"并排图片预览缺失")
+            return views
+        }
+        let originalFrames = try pictures().map { $0.frame }
+        func verifyResize(_ dx:CGFloat, _ dy:CGFloat) throws {
+            try verifyRow(["甲","乙","丙"])
+            let views = try pictures()
+            let sizes = [NSSize(width:widths[0]+dx,height:originalFrames[0].height+dy),
+                         NSSize(width:widths[1]-dx,height:originalFrames[1].height-dx),originalFrames[2].size]
+            try check(views.map { $0.frame.size } == sizes,"列中图片尺寸没有实时更新 \(views.map { $0.frame.size })")
+            let bottom = views.map { $0.convert($0.bounds,to:reader.text).maxY }.max()!
+            for (i,image) in media().enumerated() {
+                let caption = image.imageCaption.convert(image.imageCaption.bounds,to:reader.text)
+                let rect = views[i].convert(views[i].bounds,to:reader.text)
+                try check(caption.minY == bottom && caption.minX == rect.minX && caption.width == rect.width &&
+                          image.imageCaption.captionField.stringValue == marks[i],"第 \(i+1) 列的标注未随图片移动")
+            }
+        }
+        let first = media()[0]
+        send(first,.leftMouseDown,divider)
+        send(first,.leftMouseDragged,NSPoint(x:divider.x+46,y:divider.y))
+        await settle()
+        try verifyResize(46,46)
+        try check(reader.text.string == labeled && reader.draft?.text == labeled,"分隔线预览写入了正文")
+        send(first,.leftMouseDragged,divider)
+        await settle()
+        try verifyResize(0,0)
+        send(first,.leftMouseUp,divider)
+        await settle()
+        try check(reader.text.string == labeled && reader.draft?.text == labeled && reader.imageReferenceBar == nil,
+                  "分隔线拖回原点后改写了正文或误弹引用栏")
+
+        let rect = originalFrames[0]
+        let corner = first.convert(NSPoint(x:rect.maxX-5,y:rect.minY+5),to:nil)
+        let end = NSPoint(x:corner.x+24,y:corner.y-42)
+        send(first,.leftMouseDown,corner)
+        send(first,.leftMouseDragged,end)
+        await settle()
+        try verifyResize(24,42)
+        try check(reader.text.string == labeled && reader.draft?.text == labeled,"拖动列中图片右下角时提前改写了正文")
+        send(first,.leftMouseUp,end)
+        await settle()
+        try verifyResize(24,42)
+        try check(media()[0].source.height != nil && reader.draft?.text == reader.text.string &&
+                  reader.text.string != labeled,"列中图片的独立高度没有保存")
+        reader.undoEdit(redo:false)
+        await settle()
+        try verifyResize(0,0)
+        try check(reader.text.string == labeled && media()[0].source.height == nil,"未能一步撤销列宽与图片高度")
+
         try await drag(media()[0],NSPoint(x:divider.x+46,y:divider.y),from:divider)
         try check(media().map { $0.columnWidth } == [widths[0]+46,widths[1]-46,widths[2]],
                   "调整相邻两列的宽度错误 \(widths) → \(media().map { $0.columnWidth })")

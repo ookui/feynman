@@ -6,7 +6,6 @@ import AppKit
     private weak var reader: NativeReaderView?
     private weak var image: NativeMediaView?
     private let start: NSPoint
-    private let leftEdge: Bool?
     private var moving = false
     private var monitor: Any?
     private var scrollTimer: Timer?
@@ -14,12 +13,11 @@ import AppKit
     private var guide: NSView?
     private var location: NSPoint
 
-    init(reader: NativeReaderView, image: NativeMediaView, event: NSEvent, edge: Bool?) {
+    init(reader: NativeReaderView, image: NativeMediaView, event: NSEvent) {
         self.reader = reader
         self.image = image
         start = event.locationInWindow
         location = start
-        leftEdge = edge
         monitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak image] key in
             guard let image, key.window === image.window, key.keyCode == 53 else { return key }
             image.cancelImageDrag()
@@ -31,27 +29,25 @@ import AppKit
         guard let reader, let image, image.isEditable, image.superview === reader.text else { return }
         location = event.locationInWindow
         if !moving {
-            guard hypot(location.x - start.x,location.y - start.y) >= (leftEdge == nil ? 4 : 2) else { return }
+            guard hypot(location.x - start.x,location.y - start.y) >= 4 else { return }
             moving = true
             reader.dismissExtraction()
-            if leftEdge == nil {
-                if let snapshot {
-                    let preview = NSImageView()
-                    preview.image = snapshot
-                    preview.imageScaling = .scaleProportionallyUpOrDown
-                    preview.alphaValue = 0.85
-                    let size = snapshot.size
-                    let scale = min(1,96/max(1,size.width),72/max(1,size.height))
-                    preview.setFrameSize(.init(width:size.width*scale,height:size.height*scale))
-                    reader.text.addSubview(preview, positioned:.above,relativeTo:nil)
-                    thumbnail = preview
-                }
-                image.alphaValue = 0.5
-                scrollTimer = Timer(timeInterval:1/30,repeats:true) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.scroll() }
-                }
-                RunLoop.main.add(scrollTimer!,forMode:.common)
+            if let snapshot {
+                let preview = NSImageView()
+                preview.image = snapshot
+                preview.imageScaling = .scaleAxesIndependently
+                preview.alphaValue = 0.85
+                let size = image.pictureSize
+                let scale = min(1,96/max(1,size.width),72/max(1,size.height))
+                preview.setFrameSize(.init(width:size.width*scale,height:size.height*scale))
+                reader.text.addSubview(preview, positioned:.above,relativeTo:nil)
+                thumbnail = preview
             }
+            image.alphaValue = 0.5
+            scrollTimer = Timer(timeInterval:1/30,repeats:true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scroll() }
+            }
+            RunLoop.main.add(scrollTimer!,forMode:.common)
             let line = NSView()
             line.wantsLayer = true
             line.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
@@ -79,15 +75,9 @@ import AppKit
     private func preview() {
         guard let reader, let image else { return }
         let point = reader.text.convert(location,from:nil)
-        var line: NSRect?
-        if let leftEdge {
-            line = reader.columnDivider(image,leftEdge:leftEdge,delta:(location.x-start.x).rounded())
-            NSCursor.resizeLeftRight.set()
-        } else {
-            thumbnail?.setFrameOrigin(NSPoint(x:point.x+12,y:point.y+10))
-            line = reader.imageDrop(at:point,from:image)?.guide
-            NSCursor.closedHand.set()
-        }
+        thumbnail?.setFrameOrigin(NSPoint(x:point.x+12,y:point.y+10))
+        let line = reader.imageDrop(at:point,from:image)?.guide
+        NSCursor.closedHand.set()
         guide?.isHidden = line == nil
         if let line { guide?.frame = line }
     }
@@ -110,8 +100,6 @@ import AppKit
               reader.editable, !reader.composing else { return }
         if !moving {
             reader.showImageReference(for:image,at:image.convert(start,from:nil))
-        } else if let leftEdge {
-            reader.resizeImageColumns(image,leftEdge:leftEdge,delta:(event.locationInWindow.x-start.x).rounded())
         } else {
             let point = reader.text.convert(event.locationInWindow,from:nil)
             guard let drop = reader.imageDrop(at:point,from:image) else { return }
@@ -155,15 +143,5 @@ extension NativeReaderView {
         let x = left ? area.minX : area.maxX
         return ImageDrop(target:other,placement:left ? .left : .right,
                          guide:NSRect(x:x-1.5,y:area.minY,width:3,height:area.height))
-    }
-
-    func columnDivider(_ image: NativeMediaView, leftEdge: Bool, delta: CGFloat) -> NSRect? {
-        guard let index = blocks.firstIndex(where: { $0.view === image }), let group = blocks[index].imageRow else { return nil }
-        let left = index - (leftEdge ? 1 : 0)
-        guard group.contains(left), group.contains(left+1),
-              let a = blocks[left].view as? NativeMediaView, let b = blocks[left+1].view as? NativeMediaView,
-              a.frame.minY == b.frame.minY else { return nil }
-        let dx = min(b.columnWidth - ImageColumn.minimum, max(ImageColumn.minimum - a.columnWidth,delta))
-        return NSRect(x:a.frame.maxX + dx - 1.5, y:a.frame.minY, width:3, height:max(a.frame.height,b.frame.height))
     }
 }

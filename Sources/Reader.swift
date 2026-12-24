@@ -84,6 +84,7 @@ private struct ReaderSurface: NSViewRepresentable {
     var blocks: [NativeNoteBlock] = []
     weak var focusedTable: NativeTableView?
     weak var imageReferenceBar: ImageReferenceBar?
+    weak var resizingImage: MediaResizeDrag?
     weak var currentCaption: ImageCaptionView?
     var marks: [Mark] = []
     var passages: [(NSRange,Mark)] = []
@@ -157,6 +158,7 @@ private struct ReaderSurface: NSViewRepresentable {
     }
     required init?(coder: NSCoder) { fatalError() }
     func detach() {
+        resizingImage?.image?.cancelResize()
         dismissImageReference()
         dismissExtraction()
         saveScroll()
@@ -172,10 +174,34 @@ private struct ReaderSurface: NSViewRepresentable {
         guard primary, persistentScroll, !path.isEmpty else { return }
         UserDefaults.standard.set(max(0, contentView.bounds.minY), forKey: preferencesKey)
     }
+    func layoutResizingImage(_ block: NativeNoteBlock) {
+        guard !applying, blocks.contains(where:{ $0 === block }) else { return }
+        animationHoldUntil = ProcessInfo.processInfo.systemUptime + 0.15
+        deferredBlocks?.cancel()
+        deferredBlocks = nil
+        if let drag = resizingImage, drag.leader === block {
+            let height: CGFloat
+            if let row = block.imageRow { height = measureImageRow(row,width:block.width) }
+            else if let media = block.view as? NativeMediaView { height = media.height(for:block.width) }
+            else { return }
+            let offset = ceil(height) + block.referenceHeight - block.height
+            if offset != drag.offset {
+                drag.offset = offset
+                text.setNeedsDisplay(documentVisibleRect)
+            }
+        } else {
+            // Restore column frames even when the gesture was cancelled.
+            storage.beginEditing()
+            reserve(block,force:false)
+            storage.endEditing()
+            text.setNeedsDisplay(documentVisibleRect)
+        }
+        positionBlocks(visibleOnly:true)
+    }
     @objc func scrolled() {
         animationHoldUntil = ProcessInfo.processInfo.systemUptime + 0.12
         if !applying, !trackingMouse { text.refreshLinkHover() }
-        if !applying, deferredBlocks != nil { scheduleBlockLayout(visibleOnly: true) }
+        if !applying, deferredBlocks != nil || resizingImage != nil { scheduleBlockLayout(visibleOnly: true) }
         guard !applying, persistentScroll, primary else { return }
         scrollSave?.cancel()
         scrollSave = Task { [weak self] in
@@ -187,12 +213,14 @@ private struct ReaderSurface: NSViewRepresentable {
         super.layout()
         let width = contentSize.width
         guard width > 50, abs(width - lastWidth) > 0.5 else { return }
+        resizingImage?.image?.cancelResize()
         lastWidth = width
         text.textContainerInset = NSSize(width: max(min(width * 0.08, 36), (width - 748) / 2), height: 24)
         if !blocks.isEmpty { scheduleBlockLayout(resize: true) }
     }
 
     func present(path: String, body: String, editable: Bool, extract: Bool = false, primary: Bool = true) {
+        if !editable { resizingImage?.image?.cancelResize() }
         let changedFile = self.path != path || projectID != (model.project?.id ?? "") || self.primary != primary
         if changedFile {
             dismissImageReference()
@@ -240,6 +268,7 @@ private struct ReaderSurface: NSViewRepresentable {
         if text.isEditable != editable { text.isEditable = editable }
         text.noteURL = editable ? try? model.documentURL(path) : nil
         if replacing {
+            resizingImage?.image?.cancelResize()
             text.clearLinkHover()
             dismissImageReference()
             edits.removeAllActions()

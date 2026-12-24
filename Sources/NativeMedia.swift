@@ -3,7 +3,7 @@ import AVKit
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Original Markdown remains the storage format. Changing alignment or width
+/// Original Markdown remains the storage format. Changing alignment or size
 /// only edits the layout suffix, preserving the spelling of the destination.
 struct NativeMediaSource {
     let content: String
@@ -17,6 +17,7 @@ struct NativeMediaSource {
     let srcRange: NSRange?
     let title: String
     let width: CGFloat?
+    let height: CGFloat?
     let alignment: String?
     let layoutAlignment: String?
     let isVideo: Bool
@@ -31,8 +32,11 @@ struct NativeMediaSource {
         return ext == "svg" || ext == "svgz"
     }
 
+    // Block scanning must not add capture groups to NativeNoteBlock.records.
+    // A height always travels with the width that defines the intended ratio.
+    static let blockSuffixPattern = #"(?:\{width=\d+\}(?:\{height=[1-9]\d{0,4}\})?)?(?:\{align=(?:left|right|center)\})?(?:\#(ImageMetadata.pattern))?"#
     private static let layout = try! NSRegularExpression(pattern:
-        #"(?:\{width=([1-9]\d{0,4})\})?(?:\{align=(left|center|right)\})?(\#(ImageMetadata.pattern))?$"#)
+        #"(?:\{width=([1-9]\d{0,4})\}(?:\{height=([1-9]\d{0,4})\})?)?(?:\{align=(left|center|right)\})?(\#(ImageMetadata.pattern))?$"#)
     private static let markdown = try! NSRegularExpression(pattern: #"^!\[((?:\\.|[^\]\\])*)\]\(\s*(?:<([^>]+)>|((?:\\.|[^\\\s])+?))(?:\s+[\"'(].*[\"')])?\s*\)$"#)
     private static let attribute = try! NSRegularExpression(pattern: #"(?i)\s(src|alt|width|align)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))"#)
     private static let svgTitle = try! NSRegularExpression(pattern: #"(?i)<title\b[^>]*>([^<]*)</title>"#)
@@ -53,7 +57,7 @@ struct NativeMediaSource {
         let main = NSRange(location:0,length:layout?.range.location ?? full.length)
         content = text.substring(with:main)
         suffix = text.substring(from:main.length)
-        metadataSuffix = group(layout,3) ?? ""
+        metadataSuffix = group(layout,4) ?? ""
         metadata = metadataSuffix.isEmpty ? ImageMetadata() : ImageMetadata.decode(metadataSuffix)
         layoutSuffix = String(suffix.dropLast(metadataSuffix.count))
         let first = (raw as NSString).rangeOfCharacter(from:.whitespacesAndNewlines.inverted).location
@@ -100,12 +104,18 @@ struct NativeMediaSource {
         }
         let widthValue = (group(layout,1) ?? html["width"]).flatMap(Int.init)
         width = widthValue.flatMap { 1...99999 ~= $0 ? CGFloat($0) : nil }
-        layoutAlignment = group(layout,2)
+        height = group(layout,2).flatMap(Int.init).map { CGFloat($0) }
+        layoutAlignment = group(layout,3)
         alignment = layoutAlignment ?? html["align"]?.lowercased()
     }
-    func withLayout(width: CGFloat?, alignment: String?) -> String {
-        let layout = (width.map { "{width=\(Int(max(1,min(99999,$0.rounded()))))}" } ?? "")
-                   + (alignment.map { "{align=\($0)}" } ?? "")
+    func withLayout(width: CGFloat?, height: CGFloat? = nil, alignment: String?) -> String {
+        func points(_ value: CGFloat) -> Int { Int(max(1,min(99999,value.rounded()))) }
+        var layout = ""
+        if let width {
+            layout = "{width=\(points(width))}"
+            if let height { layout += "{height=\(points(height))}" }
+        }
+        if let alignment { layout += "{align=\(alignment)}" }
         return replacingSuffix(layout + metadataSuffix)
     }
     func withMetadata(_ new: ImageMetadata) -> String {
@@ -295,6 +305,7 @@ final class NativeMediaImage {
     private(set) var loaded: NativeMediaImage?
     private let status = NSTextField(labelWithString:"正在载入…")
     private let picture = NSImageView()
+    var pictureSize: NSSize { picture.frame.size }
     private var playerView: AVPlayerView?
     private var playerLooper: AVPlayerLooper?
     private var presentation: NSKeyValueObservation?
@@ -303,12 +314,12 @@ final class NativeMediaImage {
     private var loading: Task<Void,Never>?
     private var animating: Task<Void,Never>?
     private var playingSize: SVGFrameRenderer.Size?
-    private var drawing: (size: SVGFrameRenderer.Size, task: Task<Void,Never>)?
+    private var drawing: (size: SVGFrameRenderer.Size, task: Task<Void,Never>, prioritized: Bool)?
     private var shownSize: SVGFrameRenderer.Size?
     private var preparedSize: SVGFrameRenderer.Size?
     private var playhead: Double = 0
     private var finished = false
-    private var drag: ResizeDrag?
+    private var drag: MediaResizeDrag?
     private var edgeTracking: NSTrackingArea?
     private var handles: MediaResizeHandles?
     private var escapeMonitor: Any?
@@ -444,16 +455,32 @@ final class NativeMediaImage {
         onHeightChange?()
     }
 
-    private func size(for width:CGFloat, proposed:CGFloat? = nil) -> NSSize {
-        let w = min(max(1,width),proposed ?? source.width ?? natural.width)
-        return NSSize(width:w,height:min(50000,max(1,ceil(w * natural.height / natural.width))))
+    func scaledHeight(for width: CGFloat) -> CGFloat {
+        if let w = source.width, let h = source.height, !source.isVideo {
+            return min(50000,max(1,(width * h / w).rounded()))
+        }
+        return min(50000,max(1,ceil(width * natural.height / natural.width)))
+    }
+    private func size(for width: CGFloat, fill: Bool = false) -> NSSize {
+        let available = max(1,width)
+        if let size = drag?.size {
+            let w = min(available,size.width)
+            return NSSize(width:w,height:max(1,(size.height*w/size.width).rounded()))
+        }
+        let w = fill ? available : min(available,source.width ?? natural.width)
+        return NSSize(width:w,height:scaledHeight(for:w))
     }
     private func configureCaption() {
         guard !source.isVideo else { return }
         imageCaption.configure(caption:source.metadata.singleLine, editable:isEditable)
     }
-    func columnPictureHeight(for width: CGFloat) -> CGFloat {
-        max(24, size(for:width,proposed:width).height)
+    private func columnSize(_ width: CGFloat, solo: Bool) -> NSSize {
+        // Normal columns always fill their slot. A wrapped last image can
+        // also shrink horizontally without borrowing from another line.
+        size(for:width,fill:!solo || source.height == nil)
+    }
+    func columnPictureHeight(for width: CGFloat, solo: Bool) -> CGFloat {
+        max(24, columnSize(width,solo:solo).height)
     }
     private func singleCaptionWidth(_ width: CGFloat) -> CGFloat {
         min(width,max(150,size(for:width).width))
@@ -461,13 +488,13 @@ final class NativeMediaImage {
     func height(for width: CGFloat) -> CGFloat {
         max(24,size(for:width).height) + imageCaption.height
     }
-    private func pictureRect(width: CGFloat? = nil) -> NSRect {
+    private func pictureRect() -> NSRect {
         if let column {
-            let size = size(for:columnWidth, proposed:columnWidth)
-            return NSRect(x:column.left,y:bounds.height - (column.pictureHeight + size.height)/2,
+            let size = columnSize(columnWidth,solo:column.left == 0 && column.right == 0)
+            return NSRect(x:column.left + (columnWidth-size.width)/2,y:bounds.height - (column.pictureHeight + size.height)/2,
                           width:size.width,height:size.height)
         }
-        let display = size(for:bounds.width,proposed:width)
+        let display = size(for:bounds.width)
         let x: CGFloat
         switch source.alignment {
         case "right": x = bounds.width-display.width
@@ -479,9 +506,14 @@ final class NativeMediaImage {
     override func layout() {
         super.layout()
         let area = pictureRect()
-        if drag != nil, area != picture.frame { endResize() }
+        let stretch = source.height != nil || drag?.grip.top != nil
+        let scaling: NSImageScaling = stretch ? .scaleAxesIndependently : .scaleProportionallyUpOrDown
+        if picture.imageScaling != scaling { picture.imageScaling = scaling }
         let changed = picture.frame != area
-        picture.frame = area
+        if changed {
+            picture.frame = area
+            picture.needsDisplay = true
+        }
         if column != nil {
             picture.wantsLayer = true
             picture.layer?.cornerRadius = min(12,min(area.width,area.height) * 0.05)
@@ -498,7 +530,7 @@ final class NativeMediaImage {
             imageCaption.frame = NSRect(x:x,y:bounds.height-pictureHeight-h,width:w,height:h)
         }
         handles?.frame = area
-        if changed || (edgeTracking == nil) != grips.isEmpty { updateTrackingAreas() }
+        if changed || (edgeTracking != nil) != canResize { updateTrackingAreas() }
         playerView?.frame = area
         status.frame = NSRect(x:column?.left ?? 0,y:max(0,bounds.height-pictureHeight/2-10),width:columnWidth,height:20)
         window?.invalidateCursorRects(for:self)
@@ -555,7 +587,13 @@ final class NativeMediaImage {
         guard let loaded, loaded.svg else { return }
         guard let window, let size = SVGFrameRenderer.Size(points:picture.bounds.size,scale:window.backingScaleFactor,
                                                            still:!loaded.animated) else { stopPlayback(); return }
-        if drag != nil || (inLiveResize && picture.image != nil) { stopPlayback(); return }
+        if drag != nil || reader?.resizingImage?.neighbor === self || inLiveResize {
+            // Reuse the current frame. If the first still is still rendering,
+            // let it finish instead of canceling it on every pointer motion.
+            stopPlayback()
+            if picture.image == nil && drawing == nil { prepareStill(loaded,size:size,distance:distance) }
+            return
+        }
         let distance = self.distance
         let plays = loaded.animated && !finished && distance == 0 && window.occlusionState.contains(.visible) &&
             !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -576,7 +614,10 @@ final class NativeMediaImage {
         }
         if let drawing, drawing.size == size {
             // Waiting at a higher priority also raises work already in progress.
-            if distance <= 1 { Task(priority:.userInitiated) { await drawing.task.value } }
+            if distance <= 1 && !drawing.prioritized {
+                self.drawing?.prioritized = true
+                Task(priority:.userInitiated) { await drawing.task.value }
+            }
             return
         }
         // Prepare a distant image once. If the cache had to drop it again, wait until it is close.
@@ -588,7 +629,7 @@ final class NativeMediaImage {
             guard !Task.isCancelled else { return }
             await self?.finishStill(image,size:size)
         }
-        drawing = (size,task)
+        drawing = (size,task,distance <= 1)
     }
     private func finishStill(_ image: CGImage?, size: SVGFrameRenderer.Size) {
         guard drawing?.size == size else { return }
@@ -653,31 +694,49 @@ final class NativeMediaImage {
         if source.isVideo { return super.menu(for:event) }
         return imageMenu()
     }
-    private var grips: [NSRect] {
-        guard isEditable else { return [] }
-        if let column {
-            var edges: [NSRect] = []
-            if column.left > 0 { edges.append(NSRect(x:0,y:0,width:column.left+8,height:bounds.height)) }
-            if column.right > 0 { edges.append(NSRect(x:bounds.width-column.right-8,y:0,width:column.right+8,height:bounds.height)) }
-            return edges
-        }
-        guard loaded != nil else { return [] }
+    private var canResize: Bool {
+        isEditable && !source.isVideo && (loaded != nil || (column?.left ?? 0) + (column?.right ?? 0) > 0)
+    }
+    private var hasCorners: Bool {
+        loaded != nil && picture.frame.width >= 12 && picture.frame.height >= 8
+    }
+    private var grips: [MediaResizeGrip] {
+        guard isEditable, !source.isVideo else { return [] }
+        var result: [MediaResizeGrip] = []
         let frame = picture.frame
-        let width = frame.width >= 24 ? min(12, frame.width / 3) : frame.width / 4
-        let left = NSRect(x:frame.minX,y:frame.minY,width:width,height:frame.height)
-        let right = NSRect(x:frame.maxX-width,y:frame.minY,width:width,height:frame.height)
-        switch source.alignment {
-        case "right": return [left]
-        case "center": return [left,right]
-        default: return [right]
+        if hasCorners {
+            // Leave the center available for clicks and image reordering.
+            let w = min(14,floor(frame.width/2)-1), h = min(14,floor(frame.height/2)-1)
+            for left in [true,false] {
+                for top in [true,false] {
+                    let rect = NSRect(x:left ? frame.minX : frame.maxX-w,y:top ? frame.maxY-h : frame.minY,
+                                      width:w,height:h)
+                    result.append(MediaResizeGrip(left:left,top:top,rect:rect))
+                }
+            }
         }
+        if let column {
+            for left in [true,false] {
+                let gap = left ? column.left : column.right
+                guard gap > 0 else { continue }
+                let rect = NSRect(x:left ? 0 : bounds.width-gap-8,y:0,width:gap+8,height:bounds.height)
+                result.append(MediaResizeGrip(left:left,top:nil,rect:rect))
+            }
+        } else if loaded != nil {
+            let width = frame.width >= 24 ? min(12,frame.width/3) : frame.width/4
+            for left in [true,false] where source.alignment == "center" || left == (source.alignment == "right") {
+                let rect = NSRect(x:left ? frame.minX : frame.maxX-width,y:frame.minY,width:width,height:frame.height)
+                result.append(MediaResizeGrip(left:left,top:nil,rect:rect))
+            }
+        }
+        return result
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         let frame = column == nil ? picture.frame : bounds
-        if edgeTracking?.rect == frame, !grips.isEmpty { return }
+        if edgeTracking?.rect == frame, canResize { return }
         if let edgeTracking { removeTrackingArea(edgeTracking); self.edgeTracking = nil }
-        guard !grips.isEmpty, !frame.isEmpty else { hideHandles(); return }
+        guard canResize, !frame.isEmpty else { hideHandles(); return }
         let area = NSTrackingArea(rect:frame,options:[.mouseEnteredAndExited,.activeInKeyWindow],
                                   owner:self,userInfo:nil)
         edgeTracking = area
@@ -687,6 +746,7 @@ final class NativeMediaImage {
         guard event.trackingArea === edgeTracking, drag == nil, imageDrag == nil, !grips.isEmpty else { return }
         hideHandles()
         let bars = MediaResizeHandles(frame:picture.frame)
+        bars.corners = hasCorners
         bars.left = column.map { $0.left > 0 } ?? (source.alignment == "right" || source.alignment == "center")
         bars.right = column.map { $0.right > 0 } ?? (source.alignment != "right")
         addSubview(bars)
@@ -700,7 +760,7 @@ final class NativeMediaImage {
     override func resetCursorRects() {
         super.resetCursorRects()
         if !source.isVideo { addCursorRect(referenceRect, cursor:isEditable ? .openHand : .arrow) }
-        for grip in grips { addCursorRect(grip,cursor:.resizeLeftRight) }
+        for grip in grips.reversed() { addCursorRect(grip.rect,cursor:grip.cursor) }
     }
     var reader: NativeReaderView? { (superview as? NativeNoteText)?.owner }
     var referenceRect: NSRect {
@@ -716,16 +776,9 @@ final class NativeMediaImage {
         guard !source.isVideo, referenceRect.contains(point) else { return .ignore }
         if count == 2, loaded != nil { return .preview }
         guard count == 1 else { return .ignore }
-        return grips.contains(where:{ $0.contains(point) }) ? .resize : .reference
+        return grips.contains(where:{ $0.rect.contains(point) }) ? .resize : .reference
     }
 
-    private struct ResizeDrag {
-        let start: NSPoint
-        let width: CGFloat
-        let factor: CGFloat
-        var moved = false
-        var preview: MediaResizePreview?
-    }
     override func mouseDown(with event:NSEvent) {
         endResize()
         cancelImageDrag()
@@ -735,30 +788,33 @@ final class NativeMediaImage {
             if event.clickCount == 1 { reader?.dismissImageReference() }
         case .reference:
             if isEditable, let reader {
-                imageDrag = ImageRowDrag(reader:reader, image:self, event:event, edge:nil)
+                imageDrag = ImageRowDrag(reader:reader, image:self, event:event)
             } else { reader?.showImageReference(for:self, at:point) }
         case .preview: preview(1)
         case .resize:
-            if column != nil, let reader {
-                imageDrag = ImageRowDrag(reader:reader, image:self, event:event, edge:point.x < bounds.midX)
-                return
-            }
-            let sign: CGFloat = point.x < picture.frame.midX ? -1 : 1
-            drag = ResizeDrag(start:event.locationInWindow,width:picture.frame.width,
-                              factor:sign * (source.alignment == "center" ? 2 : 1))
+            guard let grip = grips.first(where:{ $0.rect.contains(point) }), reader?.composing != true else { return }
+            drag = MediaResizeDrag(image:self,picture:picture.frame.size,start:event.locationInWindow,grip:grip)
+            reader?.resizingImage = drag
+            NotificationCenter.default.addObserver(self,selector:#selector(cancelResize),name:NSWindow.didResignKeyNotification,object:window)
             escapeMonitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] key in
-                guard let self, key.keyCode == 53, key.window === self.window else { return key }
+                guard let self, key.keyCode == 53, key.window == nil || key.window === self.window else { return key }
                 self.endResize()
                 return nil
             }
         }
     }
-    private func resizeWidth(at point:NSPoint) -> CGFloat? {
-        guard let drag else { return nil }
-        let delta = point.x - drag.start.x
-        guard drag.moved || hypot(delta,point.y - drag.start.y) >= 2 else { return nil }
-        self.drag?.moved = true
-        return min(bounds.width,max(min(24,drag.width),(drag.width + drag.factor * delta).rounded()))
+    // Coalesce high-frequency mouse events without delaying the first preview.
+    // Release always uses the actual mouse-up position, even between frames.
+    private func showResize(_ resize: MediaResizeDrag) {
+        guard drag === resize else { return }
+        resize.lastLayout = ProcessInfo.processInfo.systemUptime
+        needsLayout = true
+        if let block = resize.leader { reader?.layoutResizingImage(block) }
+        layoutSubtreeIfNeeded()
+        resize.neighbor?.layoutSubtreeIfNeeded()
+        if let text = reader?.text {
+            resize.hint.show(pictureSize,at:text.convert(resize.location,from:nil),in:text)
+        }
     }
     override func mouseDragged(with event:NSEvent) {
         if let imageDrag {
@@ -766,34 +822,50 @@ final class NativeMediaImage {
             imageDrag.update(event, thumbnail:picture.image)
             return
         }
-        guard let width = resizeWidth(at:event.locationInWindow), let drag,
-              let container = superview, let image = picture.image ?? loaded?.image else { return }
-        let frame = convert(pictureRect(width:width),to:container)
-        if let preview = drag.preview {
-            if preview.frame != frame { preview.frame = frame }
-        } else if width != drag.width {
-            // A sibling can grow below our reserved paragraph without clipping.
-            // Keep TextKit and the original vector view untouched until release.
-            let preview = MediaResizePreview(image:image,area:frame,available:bounds.width,scale:window?.backingScaleFactor ?? 1)
-            self.drag?.preview = preview
-            hideHandles()
-            picture.isHidden = true
-            container.addSubview(preview,positioned:.above,relativeTo:nil)
+        guard let drag else { return }
+        drag.grip.cursor.set()
+        guard drag.update(event.locationInWindow,image:self), drag.timer == nil else { return }
+        hideHandles()
+        let wait = drag.lastLayout + 1.0/120 - ProcessInfo.processInfo.systemUptime
+        if wait <= 0 { showResize(drag); return }
+        let timer = Timer(timeInterval:wait,repeats:false) { [weak self, weak drag] _ in
+            MainActor.assumeIsolated {
+                guard let drag else { return }
+                drag.timer = nil
+                self?.showResize(drag)
+            }
         }
-        NSCursor.resizeLeftRight.set()
+        drag.timer = timer
+        RunLoop.main.add(timer,forMode:.common)
     }
     func cancelImageDrag() {
         imageDrag?.end()
         imageDrag = nil
     }
-    private func endResize() {
+    @objc func cancelResize() { endResize() }
+    private func endResize(commit: Bool = false) {
         guard let drag else { return }
+        NotificationCenter.default.removeObserver(self,name:NSWindow.didResignKeyNotification,object:nil)
+        drag.timer?.invalidate()
+        drag.hint.removeFromSuperview()
         self.drag = nil
+        if reader?.resizingImage === drag { reader?.resizingImage = nil }
         if let monitor = escapeMonitor { NSEvent.removeMonitor(monitor); escapeMonitor = nil }
-        drag.preview?.removeFromSuperview()
-        picture.isHidden = false
+        if commit { drag.commit(to:self) }
+        needsLayout = true
+        if drag.size != nil, let reader, let block = drag.leader, window != nil {
+            if reader.applying {
+                reader.scheduleBlockLayout(resize:true)
+            } else {
+                reader.layoutResizingImage(block)
+                reader.scheduleBlockLayout(visibleOnly:true)
+                layoutSubtreeIfNeeded()
+                drag.neighbor?.layoutSubtreeIfNeeded()
+            }
+        }
         window?.invalidateCursorRects(for:self)
         refreshDrawing()
+        drag.neighbor?.refreshDrawing()
     }
     override func mouseUp(with event:NSEvent) {
         if let gesture = imageDrag {
@@ -802,14 +874,11 @@ final class NativeMediaImage {
             return
         }
         guard let drag, isEditable else { return }
-        let width = resizeWidth(at:event.locationInWindow)
-        endResize()
-        guard let width else {
+        _ = drag.update(event.locationInWindow,image:self)
+        endResize(commit:drag.moved && reader?.composing != true)
+        if !drag.moved {
             reader?.showImageReference(for:self, at:convert(event.locationInWindow,from:nil))
-            return
         }
-        guard abs(width - drag.width) >= 0.5 else { return }
-        onChange?(source.withLayout(width:width,alignment:source.layoutAlignment))
     }
 
     // A layout edit never changes the image bytes, URL or animation timeline.

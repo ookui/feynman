@@ -45,7 +45,7 @@ extension NativeMediaSource {
             guard let url = try? Files.child(parent, "assets/" + name) else { return false }
             return !fm.fileExists(atPath:url.path)
         } ?? (stem + "-" + UUID().uuidString.lowercased().prefix(8) + "." + file.ext)
-        let layout = NativeMediaSource("").withLayout(width: width, alignment: alignment)
+        let layout = NativeMediaSource("").withLayout(width: width, height: height, alignment: alignment)
         return NotePaste.imageMarkdown(stem, "assets/" + name) + layout
     }
 

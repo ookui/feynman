@@ -313,11 +313,16 @@ extension NativeMediaView {
             let alignment = submenu("图片对齐")
             for (name, label) in [("left","居左"), ("center","居中"), ("right","居右")] {
                 add(label, to: alignment, enabled: editable) {
-                    splice(self.source.withLayout(width:self.source.width,alignment:name))
+                    splice(self.source.withLayout(width:self.source.width,height:self.source.height,alignment:name))
                 }
             }
             add("恢复原始宽度",enabled:editable && source.width != nil) {
                 splice(self.source.withLayout(width:nil,alignment:self.source.layoutAlignment))
+            }
+        }
+        if !source.isVideo && source.height != nil {
+            add("恢复原始比例",enabled:editable) {
+                splice(self.source.withLayout(width:self.source.width,alignment:self.source.layoutAlignment))
             }
         }
         let zoom = submenu("缩放预览")

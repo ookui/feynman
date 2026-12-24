@@ -102,10 +102,18 @@ enum ImageRowEdit {
         return (source.range, source.render(remaining))
     }
 
-    static func weights(in text: NSString, row: [Item], values: [Double]) -> Edit? {
+    static func weights(in text: NSString, row: [Item], values: [Double],
+                        resizing: (index:Int, size:NSSize)? = nil) -> Edit? {
         guard row.count > 1, values.count == row.count, values.allSatisfy({ $0.isFinite && $0 > 0 }),
               let source = Row(row,in:text) else { return nil }
-        let value = source.render(row, weights:values)
+        var items = row
+        if let (index,size) = resizing {
+            guard row.indices.contains(index) else { return nil }
+            let item = row[index]
+            let raw = item.source.withLayout(width:size.width,height:size.height,alignment:item.source.layoutAlignment)
+            items[index] = Item(range:item.range,source:NativeMediaSource(raw))
+        }
+        let value = source.render(items, weights:values)
         return value.utf8.elementsEqual(text.substring(with:source.range).utf8) ? nil : (source.range,value)
     }
 
